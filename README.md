@@ -32,7 +32,7 @@ Mở kiểm tra nhanh:
 
 ## Triển khai Linux (Container hoặc Systemd) sau HTTPS Domain
 
-1. Copy [config.example.yaml](config.example.yaml) sang `/etc/ttcp-sso-mock/config.yaml`, cập nhật `public_base_url`, `issuer` (KHÔNG có `/` cuối), `cookie_secure: true`, `clients[].redirect_uris`, và `logout_allowed_redirect_uris` theo domain thật.
+1. **File cấu hình:** Docker Compose mount trực tiếp [config.example.yaml](config.example.yaml) vào `/etc/ttcp-sso-mock/config.yaml` trong container. Khi chạy systemd, copy file mẫu sang `/etc/ttcp-sso-mock/config.yaml`. Cập nhật `clients[].redirect_uris` và `logout_allowed_redirect_uris` theo domain thật; với systemd, đặt thêm `public_base_url`, `issuer` (KHÔNG có `/` cuối) và `cookie_secure: true` trong file cấu hình hoặc biến môi trường.
 2. **Docker Compose:**
    ```bash
    docker compose up -d --build
@@ -42,3 +42,19 @@ Mở kiểm tra nhanh:
    - Copy [deploy/ttcp-sso-mock.service](deploy/ttcp-sso-mock.service) vào `/etc/systemd/system/`, tạo user `ttcp-sso`, chạy `systemctl enable --now ttcp-sso-mock`.
 4. **Nginx HTTPS Reverse Proxy:** tham khảo [deploy/nginx-sso-mock.conf](deploy/nginx-sso-mock.conf).
 5. **Kết nối `ttcp-hp3`:** tham khảo biến môi trường trong [.env.ttcp-hp3.example](.env.ttcp-hp3.example).
+
+### Docker Compose sau Traefik
+
+[docker-compose.yml](docker-compose.yml) đặt `SSO_MOCK_PUBLIC_BASE_URL=https://sso-mock.tpvtech.vn`, `SSO_MOCK_ISSUER=https://sso-mock.tpvtech.vn/oauth2` và `SSO_MOCK_COOKIE_SECURE=true`. Các biến này ghi đè giá trị local trong file YAML. Traefik chuyển tiếp HTTP tới cổng 8090; issuer trong token vẫn là URL HTTPS public.
+
+Khóa ký được lưu tại `/var/lib/ttcp-sso-mock/signing-key.pem` trong volume `sso_mock_data` để tái sử dụng khi tạo lại container. Cấu hình tài khoản và OAuth client tiếp tục lấy từ `config.example.yaml`; file `config.yaml` ở thư mục host không phải nguồn mount của Compose này.
+
+Trên máy chạy mock, cập nhật và nạp lại Compose:
+
+```bash
+git pull --ff-only origin main
+docker compose up -d --force-recreate ttcp-sso-mock
+curl -fsS http://127.0.0.1:8090/healthz
+```
+
+Kết quả healthcheck phải có `issuer` bằng `https://sso-mock.tpvtech.vn/oauth2`. Sau khi tạo lại container, bắt đầu một lượt đăng nhập SSO mới vì authorization code và session của mock được lưu trong RAM.
