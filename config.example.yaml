@@ -174,8 +174,8 @@ users:
     birthdate: "1990-01-01"
     preferred_username: "0968611789"
     email: "cuciv.mock.0001@example.invalid"
-    citizen_pid: "990004000001"
-    personal_id: "990004000001"
+    citizen_pid: "0968611789"
+    personal_id: "0968611789"
     account_type: "internal"
     account_level: "2"
 
@@ -279,8 +279,8 @@ users:
     birthdate: "1990-01-01"
     preferred_username: "0913597676"
     email: "cuciv.mock.0008@example.invalid"
-    citizen_pid: "990004000008"
-    personal_id: "990004000008"
+    citizen_pid: "0913597676"
+    personal_id: "0913597676"
     account_type: "internal"
     account_level: "2"
 
