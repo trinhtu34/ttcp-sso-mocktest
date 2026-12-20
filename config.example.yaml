@@ -1,0 +1,155 @@
+server:
+  bind_addr: "0.0.0.0:8090"
+  # Public HTTPS base URL exposed by Nginx/Caddy in UAT/perf (override via SSO_MOCK_PUBLIC_BASE_URL)
+  public_base_url: "http://localhost:8090"
+  # Issuer MUST have NO trailing slash (matches TTCP OIDC spec Section 3 & SsoStartupValidator)
+  issuer: "http://localhost:8090/oauth2"
+  # Set true when deployed behind HTTPS domain proxy (override via SSO_MOCK_COOKIE_SECURE=true)
+  cookie_secure: false
+  cookie_name: "TTCP_SSO_SESSION"
+  # Optional PKCS#8 RSA-2048 private key path. Leave null to generate an ephemeral key on startup.
+  # Set e.g. "/var/lib/ttcp-sso-mock/signing-key.pem" in systemd/container to keep JWKS stable across restarts.
+  signing_key_pem_path: null
+  kid: null
+
+tokens:
+  auth_code_ttl_secs: 300
+  access_token_ttl_secs: 3600
+  id_token_ttl_secs: 3600
+  refresh_token_ttl_secs: 604800
+  sso_session_ttl_secs: 28800
+  max_cache_entries: 200000
+  # TTCP spec Section 6: id_token returned by refresh_token omits citizen_pid, name, birthdate.
+  omit_profile_claims_on_refresh: true
+  # 0 => always omit profile claims on refresh. Set e.g. 360 to only omit after 360s from login.
+  refresh_profile_window_secs: 0
+  # "sub_only" matches TTCP spec Section 7.2 (GET /userinfo returns only {"sub": "..."}).
+  # Switch to "extended" if testing Mobile /userinfo profile extraction without calling /token id_token.
+  userinfo_mode: "sub_only"
+  require_nonce: true
+
+api_gateway:
+  enabled: true
+  client_id: "mock-apigw-client-id"
+  client_secret: "mock-apigw-client-secret"
+  # Set e.g. 502, 503, or 504 to test SsoDirectFallbackInterceptor in ttcp-hp3
+  simulate_error_status: null
+
+logout_allowed_redirect_uris:
+  - "https://tngt.thanhtra.gov.vn"
+  - "https://tngt.thanhtra.gov.vn/"
+  - "https://ttcp-ms.tpvtech.vn"
+  - "https://ttcp-ms.tpvtech.vn/"
+  - "http://localhost:4200"
+  - "http://localhost:4200/"
+  - "http://localhost:8080"
+  - "http://localhost:8080/"
+
+clients:
+  - client_id: "ttcp-web-local"
+    client_secret: "ttcp-web-local-secret"
+    client_type: "confidential"
+    redirect_uris:
+      - "https://tngt.thanhtra.gov.vn/callback"
+      - "https://ttcp-ms.tpvtech.vn/api/login/oauth2/code/ttcp"
+      - "https://ttcp-ms.tpvtech.vn/callback"
+      - "http://localhost:8080/callback"
+      - "http://localhost:8080/api/login/oauth2/code/ttcp"
+      - "http://localhost:4200/callback"
+    allowed_scopes:
+      - "openid"
+      - "profile"
+      - "personal_id"
+      - "vneid_pid"
+      - "vneid_org"
+      - "vneid_assurance"
+
+  - client_id: "ttcp-mobile-local"
+    client_secret: null
+    client_type: "public"
+    redirect_uris:
+      - "vn.ttcp.demo:/oauth2redirect"
+    allowed_scopes:
+      - "openid"
+      - "profile"
+      - "personal_id"
+      - "vneid_pid"
+      - "vneid_org"
+      - "vneid_assurance"
+
+  - client_id: "other-app-client"
+    client_secret: "other-app-secret"
+    client_type: "confidential"
+    redirect_uris:
+      - "http://localhost:9090/callback"
+    allowed_scopes:
+      - "openid"
+      - "profile"
+
+users:
+  - username: "canbo01"
+    password: "Password@123"
+    display_label: "Cán bộ nội bộ (canbo01)"
+    sub: "001090000001"
+    acting_as: "ca_nhan"
+    auth_method: "internal"
+    name: "Nguyễn Văn An"
+    birthdate: "1990-05-15"
+    preferred_username: "canbo01"
+    email: "canbo01@thanhtra.gov.vn"
+    citizen_pid: "001090000001"
+    personal_id: "001090000001"
+    account_type: "internal"
+    account_level: "2"
+
+  - username: "vneid_canhan"
+    password: "Password@123"
+    display_label: "VNeID Cá nhân (001095000002)"
+    sub: "vneid-cn-001095000002"
+    acting_as: "ca_nhan"
+    auth_method: "vneid"
+    name: "Trần Thị Bình"
+    birthdate: "1995-08-20"
+    preferred_username: "001095000002"
+    email: "binh.tran@example.vn"
+    citizen_pid: "001095000002"
+    personal_id: "001095000002"
+    account_type: "VNeID"
+    account_level: "2"
+
+  - username: "vneid_tochuc"
+    password: "Password@123"
+    display_label: "VNeID Tổ chức (cùng công dân, sub riêng)"
+    sub: "vneid-tc-001095000002-org01"
+    acting_as: "to_chuc"
+    auth_method: "vneid"
+    name: "Trần Thị Bình"
+    birthdate: "1995-08-20"
+    preferred_username: "0101234567"
+    email: "org@example.vn"
+    citizen_pid: "001095000002"
+    personal_id: "001095000002"
+    org_pid: "ORG-0101234567"
+    org_name: "Công ty Mẫu TTCP"
+    org_tax_code: "0101234567"
+    org_identifier: "0101234567"
+    org_represent_pid: "001095000002"
+    org_represent_name: "Trần Thị Bình"
+    permissions:
+      - "CITIZEN_REPRESENTATIVE"
+      - "SIGN_DOCUMENT"
+    account_type: "organization"
+    account_level: "2"
+
+  - username: "minimal_user"
+    password: "Password@123"
+    display_label: "User tối giản (thiếu claim tùy chọn)"
+    sub: "001099000099"
+    acting_as: "ca_nhan"
+    auth_method: "internal"
+
+synthetic_users:
+  enabled: true
+  prefix: "perf_"
+  password: "PerfTest@123"
+  cccd_base: 1090000000

@@ -1,0 +1,6 @@
+target
+.git
+*.pem
+*.key
+.env
+config.yaml

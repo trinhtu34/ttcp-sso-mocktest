@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+config.yaml
+*.pem
+*.key
+.env

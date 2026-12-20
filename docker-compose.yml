@@ -1,0 +1,25 @@
+services:
+  ttcp-sso-mock:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ttcp-sso-mock:latest
+    container_name: ttcp-sso-mock
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      SSO_MOCK_CONFIG: /etc/ttcp-sso-mock/config.yaml
+      SSO_MOCK_BIND: 0.0.0.0:8090
+      # Override khi chạy sau domain HTTPS:
+      # SSO_MOCK_PUBLIC_BASE_URL: https://sso-mock.example.vn
+      # SSO_MOCK_ISSUER: https://sso-mock.example.vn/oauth2
+      # SSO_MOCK_COOKIE_SECURE: "true"
+      # SSO_MOCK_SIGNING_KEY_PATH: /var/lib/ttcp-sso-mock/signing-key.pem
+      RUST_LOG: info,ttcp_sso_mock=info
+    volumes:
+      - ./config.example.yaml:/etc/ttcp-sso-mock/config.yaml:ro
+      - sso_mock_data:/var/lib/ttcp-sso-mock
+
+volumes:
+  sso_mock_data:

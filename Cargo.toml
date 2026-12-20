@@ -1,0 +1,32 @@
+[package]
+name = "ttcp-sso-mock"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight, high-performance TTCP OIDC/OAuth2 + IBM API Gateway mock SSO server"
+
+[dependencies]
+axum = { version = "0.8", features = ["form", "json", "query"] }
+axum-extra = { version = "0.10", features = ["cookie"] }
+base64 = "0.22"
+moka = { version = "0.12", features = ["sync"] }
+rand = "0.8"
+rsa = { version = "0.9", features = ["sha2", "pem"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+
+[dev-dependencies]
+http-body-util = "0.1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
