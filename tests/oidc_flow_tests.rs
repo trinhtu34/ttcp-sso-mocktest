@@ -913,3 +913,674 @@ async fn tampered_id_token_rejected_basic_auth_urlencoded_wrong_password_and_mis
         assert_eq!(r.status(), expected_status, "path {path}");
     }
 }
+
+struct TempFileCleanup(std::path::PathBuf);
+
+impl Drop for TempFileCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn standalone_html_registration_sets_matching_claims_and_logs_in_via_oidc() {
+    let (_state, router) = make_app(|_| {});
+    let jwks = read_json(
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/oauth2/sps/oauth/oauth20/jwks/ttcp-oidc-provider")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    let get_reg = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/register")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_reg.status(), StatusCode::OK);
+    let get_html = String::from_utf8(read_body_bytes(get_reg).await).unwrap();
+    assert!(get_html.contains("action='/register'"));
+
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("username", "001099123456")
+        .append_pair("name", "Nguyễn Văn Test")
+        .append_pair("birthday", "1993-07-20")
+        .append_pair("email", "test@thanhtra.gov.vn")
+        .append_pair("password", "")
+        .finish();
+    let post_reg = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/register")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(form))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(post_reg.status(), StatusCode::CREATED);
+    let post_html = String::from_utf8(read_body_bytes(post_reg).await).unwrap();
+    assert!(post_html.contains("001099123456"));
+    assert!(post_html.contains("1993-07-20"));
+    assert!(post_html.contains("internal"));
+
+    let metrics = read_json(
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(metrics["registrations_succeeded"], 1);
+    assert_eq!(metrics["registered_users"], 1);
+
+    let (verifier, challenge) = pkce_pair("reg-standalone-verifier-0123456789abcdefghijk");
+    let (code, _) = login_and_get_code(
+        &router,
+        "ttcp-web-local",
+        "http://localhost:8080/callback",
+        "openid profile personal_id vneid_pid vneid_assurance",
+        "st-reg-1",
+        "nn-reg-1",
+        &challenge,
+        "001099123456",
+        "Password@123",
+    )
+    .await;
+
+    let tok_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("code", &code)
+        .append_pair("redirect_uri", "http://localhost:8080/callback")
+        .append_pair("code_verifier", &verifier)
+        .append_pair("client_id", "ttcp-web-local")
+        .append_pair("client_secret", "ttcp-web-local-secret")
+        .finish();
+    let tok_res = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth2/sps/oauth/oauth20/token")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(tok_form))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tok_res.status(), StatusCode::OK);
+    let tok_json = read_json(tok_res).await;
+    let (_, claims) = decode_and_verify_rs256(tok_json["id_token"].as_str().unwrap(), &jwks);
+
+    assert_eq!(claims["sub"], "001099123456");
+    assert_eq!(claims["citizen_pid"], "001099123456");
+    assert_eq!(claims["personal_id"], "001099123456");
+    assert_eq!(claims["preferred_username"], "001099123456");
+    assert_eq!(claims["name"], "Nguyễn Văn Test");
+    assert_eq!(claims["birthdate"], "1993-07-20");
+    assert_eq!(claims["email"], "test@thanhtra.gov.vn");
+    assert_eq!(claims["auth_method"], "internal");
+    assert_eq!(claims["acting_as"], "ca_nhan");
+    assert_eq!(claims["account_type"], "internal");
+    assert_eq!(claims["account_level"], "2");
+}
+
+#[tokio::test]
+async fn in_oauth_flow_registration_logs_in_immediately_and_honors_custom_password() {
+    let (_state, router) = make_app(|_| {});
+    let jwks = read_json(
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/oauth2/sps/oauth/oauth20/jwks/ttcp-oidc-provider")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    let (verifier, challenge) = pkce_pair("reg-flow-verifier-0123456789abcdefghijklmnopqrstuvwxyz");
+    let encoded_redir =
+        url::form_urlencoded::byte_serialize(b"http://localhost:8080/callback").collect::<String>();
+    let auth_qs = format!(
+        "response_type=code&client_id=ttcp-web-local&redirect_uri={encoded_redir}&scope=openid+profile+personal_id+vneid_pid&state=reg-st&nonce=reg-nn&code_challenge={challenge}&code_challenge_method=S256"
+    );
+
+    let auth_page = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/oauth2/sps/oauth/oauth20/authorize?{auth_qs}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(auth_page.status(), StatusCode::OK);
+    let auth_html = String::from_utf8(read_body_bytes(auth_page).await).unwrap();
+    assert!(auth_html.contains("/register?"));
+
+    let reg_page = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/register?{auth_qs}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg_page.status(), StatusCode::OK);
+    let reg_html = String::from_utf8(read_body_bytes(reg_page).await).unwrap();
+    assert!(reg_html.contains("Quay lại trang đăng nhập"));
+    assert!(reg_html.contains("name='code_challenge'"));
+
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("response_type", "code")
+        .append_pair("client_id", "ttcp-web-local")
+        .append_pair("redirect_uri", "http://localhost:8080/callback")
+        .append_pair("scope", "openid profile personal_id vneid_pid")
+        .append_pair("state", "reg-st")
+        .append_pair("nonce", "reg-nn")
+        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("username", "canbo_reg01")
+        .append_pair("name", "Lê Thị Đăng Ký")
+        .append_pair("birthday", "1998-02-28")
+        .append_pair("email", "dk01@thanhtra.gov.vn")
+        .append_pair("password", "CustomPass!99")
+        .finish();
+    let reg_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/register")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(form))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg_res.status(), StatusCode::SEE_OTHER);
+    assert!(reg_res.headers().get(header::SET_COOKIE).is_some());
+    let location = reg_res
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        extract_query_param(&location, "state").as_deref(),
+        Some("reg-st")
+    );
+    let code = extract_query_param(&location, "code").expect("code after registration");
+
+    let tok_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("code", &code)
+        .append_pair("redirect_uri", "http://localhost:8080/callback")
+        .append_pair("code_verifier", &verifier)
+        .append_pair("client_id", "ttcp-web-local")
+        .append_pair("client_secret", "ttcp-web-local-secret")
+        .finish();
+    let tok_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth2/sps/oauth/oauth20/token")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(tok_form))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tok_res.status(), StatusCode::OK);
+    let tok_json = read_json(tok_res).await;
+    let (_, claims) = decode_and_verify_rs256(tok_json["id_token"].as_str().unwrap(), &jwks);
+    assert_eq!(claims["sub"], "canbo_reg01");
+    assert_eq!(claims["citizen_pid"], "canbo_reg01");
+    assert_eq!(claims["personal_id"], "canbo_reg01");
+    assert_eq!(claims["preferred_username"], "canbo_reg01");
+    assert_eq!(claims["name"], "Lê Thị Đăng Ký");
+    assert_eq!(claims["birthdate"], "1998-02-28");
+    assert_eq!(claims["email"], "dk01@thanhtra.gov.vn");
+    assert_eq!(claims["auth_method"], "internal");
+
+    // Default password must fail; custom password must succeed
+    let (_v2, ch2) = pkce_pair("reg-pw-check-verifier-0123456789abcdefghijklmnop");
+    let bad_pw_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("response_type", "code")
+        .append_pair("client_id", "ttcp-web-local")
+        .append_pair("redirect_uri", "http://localhost:8080/callback")
+        .append_pair("scope", "openid")
+        .append_pair("state", "st-pw")
+        .append_pair("nonce", "nn-pw")
+        .append_pair("code_challenge", &ch2)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("username", "canbo_reg01")
+        .append_pair("password", "Password@123")
+        .finish();
+    let bad_pw_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth2/sps/oauth/oauth20/authorize")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(bad_pw_form))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_pw_res.status(), StatusCode::UNAUTHORIZED);
+
+    let (_good_code, _) = login_and_get_code(
+        &router,
+        "ttcp-web-local",
+        "http://localhost:8080/callback",
+        "openid",
+        "st-pw2",
+        "nn-pw2",
+        &ch2,
+        "canbo_reg01",
+        "CustomPass!99",
+    )
+    .await;
+
+    // Newly registered user appears in quick-login section
+    let auth_after = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/oauth2/sps/oauth/oauth20/authorize?{auth_qs}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let auth_after_html = String::from_utf8(read_body_bytes(auth_after).await).unwrap();
+    assert!(auth_after_html.contains("Tài khoản đã đăng ký:"));
+    assert!(auth_after_html.contains("value='canbo_reg01'"));
+
+    // Invalid OAuth2 redirect_uri in POST /register is rejected BEFORE creating user
+    let evil_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("response_type", "code")
+        .append_pair("client_id", "ttcp-web-local")
+        .append_pair("redirect_uri", "https://evil.example.com/callback")
+        .append_pair("scope", "openid")
+        .append_pair("state", "st-evil")
+        .append_pair("nonce", "nn-evil")
+        .append_pair("code_challenge", &ch2)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("username", "should_not_exist")
+        .append_pair("name", "Blocked")
+        .append_pair("birthday", "1995-05-05")
+        .append_pair("email", "blocked@thanhtra.gov.vn")
+        .finish();
+    let evil_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/register")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(evil_form))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(evil_res.status(), StatusCode::BAD_REQUEST);
+
+    let users_after = read_json(
+        router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/users")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(users_after["registered_count"], 1);
+}
+
+#[tokio::test]
+async fn api_register_and_list_users_validate_fields_conflicts_and_disabled_flag() {
+    let (_state, router) = make_app(|_| {});
+
+    // 1. JSON registration with "birthday" & omitted password
+    let res1 = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "user_api_1",
+                        "name": "Người Dùng API 1",
+                        "birthday": "1991-11-05",
+                        "email": "api1@thanhtra.gov.vn"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res1.status(), StatusCode::CREATED);
+    let body1 = read_json(res1).await;
+    assert_eq!(body1["status"], "created");
+    assert_eq!(body1["default_password_used"], true);
+    assert!(body1["user"].get("password").is_none());
+    assert_eq!(body1["user"]["username"], "user_api_1");
+    assert_eq!(body1["user"]["sub"], "user_api_1");
+    assert_eq!(body1["user"]["citizen_pid"], "user_api_1");
+    assert_eq!(body1["user"]["personal_id"], "user_api_1");
+    assert_eq!(body1["user"]["preferred_username"], "user_api_1");
+    assert_eq!(body1["user"]["birthdate"], "1991-11-05");
+    assert_eq!(body1["user"]["auth_method"], "internal");
+
+    // 2. JSON registration with "birthdate" alias + leap year + custom password
+    let res2 = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "user_api_2",
+                        "name": "Người Dùng API 2",
+                        "birthdate": "2000-02-29",
+                        "email": "api2@thanhtra.gov.vn",
+                        "password": "ApiSecret@1"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res2.status(), StatusCode::CREATED);
+    let body2 = read_json(res2).await;
+    assert_eq!(body2["default_password_used"], false);
+    assert!(body2["user"].get("password").is_none());
+
+    // 3. GET /api/users omits passwords
+    let list = read_json(
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/users")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(list["registered_count"], 2);
+    for entry in list["registered_users"].as_array().unwrap() {
+        assert!(entry.get("password").is_none());
+    }
+
+    // 4. Case-insensitive conflicts (static ADMIN, registered USER_API_1, synthetic perf_123)
+    for conflicting_username in ["ADMIN", "USER_API_1", "perf_123"] {
+        let conflict_res = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/register")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "username": conflicting_username,
+                            "name": "Conflict User",
+                            "birthday": "1990-01-01",
+                            "email": "conflict@thanhtra.gov.vn"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            conflict_res.status(),
+            StatusCode::CONFLICT,
+            "username {conflicting_username}"
+        );
+    }
+
+    // 5. Validation errors -> 400
+    for (uname, bday, mail) in [
+        ("ok_user", "2021-02-29", "ok@thanhtra.gov.vn"),
+        ("ok_user", "1990/01/01", "ok@thanhtra.gov.vn"),
+        ("ok_user", "1990-01-01", "bad-email"),
+        ("bad user", "1990-01-01", "ok@thanhtra.gov.vn"),
+    ] {
+        let bad_res = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/register")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "username": uname,
+                            "name": "Bad Input",
+                            "birthday": bday,
+                            "email": mail
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    // 6. Registration disabled -> 403 on all registration endpoints
+    let (_disabled_state, disabled_router) = make_app(|cfg| {
+        cfg.server.allow_registration = false;
+    });
+    let dis_get = disabled_router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/register")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dis_get.status(), StatusCode::FORBIDDEN);
+
+    let dis_post = disabled_router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/register")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "username=u1&name=N1&birthday=1990-01-01&email=u1@thanhtra.gov.vn",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dis_post.status(), StatusCode::FORBIDDEN);
+
+    let dis_api = disabled_router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "u1",
+                        "name": "N1",
+                        "birthday": "1990-01-01",
+                        "email": "u1@thanhtra.gov.vn"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dis_api.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn registered_users_persist_across_restart_and_never_duplicate_on_reload() {
+    let tmp_path = std::env::temp_dir().join(format!(
+        "ttcp_sso_mocktest_reg_{}.json",
+        ttcp_sso_mock::crypto::random_opaque_token(8)
+    ));
+    let _cleanup = TempFileCleanup(tmp_path.clone());
+
+    let mut cfg = load_example_config();
+    cfg.server.registered_users_path = Some(tmp_path.display().to_string());
+
+    {
+        let state = AppState::try_new(cfg.clone(), test_keys()).expect("first startup");
+        let router = build_router(state);
+        let reg = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/register")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "username": "persist_user_01",
+                            "name": "Cán Bộ Bền Vững",
+                            "birthday": "1992-12-15",
+                            "email": "persist01@thanhtra.gov.vn",
+                            "password": "PersistPass!1"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reg.status(), StatusCode::CREATED);
+    }
+
+    assert!(tmp_path.exists(), "persisted JSON file should exist");
+
+    let state2 = AppState::try_new(cfg, test_keys()).expect("restart load");
+    let router2 = build_router(state2);
+
+    let list = read_json(
+        router2
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/users")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(list["registered_count"], 1);
+    assert_eq!(list["registered_users"][0]["username"], "persist_user_01");
+
+    let (verifier, challenge) = pkce_pair("persist-verifier-0123456789abcdefghijklmnopqrstuvwxyz");
+    let (code, _) = login_and_get_code(
+        &router2,
+        "ttcp-web-local",
+        "http://localhost:8080/callback",
+        "openid profile personal_id vneid_pid",
+        "st-persist",
+        "nn-persist",
+        &challenge,
+        "persist_user_01",
+        "PersistPass!1",
+    )
+    .await;
+
+    let tok_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("code", &code)
+        .append_pair("redirect_uri", "http://localhost:8080/callback")
+        .append_pair("code_verifier", &verifier)
+        .append_pair("client_id", "ttcp-web-local")
+        .append_pair("client_secret", "ttcp-web-local-secret")
+        .finish();
+    let tok_res = router2
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth2/sps/oauth/oauth20/token")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(tok_form))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tok_res.status(), StatusCode::OK);
+    let tok_json = read_json(tok_res).await;
+    let jwks = read_json(
+        router2
+            .oneshot(
+                Request::builder()
+                    .uri("/oauth2/sps/oauth/oauth20/jwks/ttcp-oidc-provider")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (_, claims) = decode_and_verify_rs256(tok_json["id_token"].as_str().unwrap(), &jwks);
+    assert_eq!(claims["sub"], "persist_user_01");
+    assert_eq!(claims["citizen_pid"], "persist_user_01");
+    assert_eq!(claims["personal_id"], "persist_user_01");
+    assert_eq!(claims["preferred_username"], "persist_user_01");
+    assert_eq!(claims["name"], "Cán Bộ Bền Vững");
+    assert_eq!(claims["birthdate"], "1992-12-15");
+    assert_eq!(claims["email"], "persist01@thanhtra.gov.vn");
+    assert_eq!(claims["auth_method"], "internal");
+}

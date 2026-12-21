@@ -12,6 +12,7 @@ ExecStart=/usr/local/bin/ttcp-sso-mock
 Environment=SSO_MOCK_CONFIG=/etc/ttcp-sso-mock/config.yaml
 Environment=SSO_MOCK_BIND=127.0.0.1:8090
 Environment=SSO_MOCK_SIGNING_KEY_PATH=/var/lib/ttcp-sso-mock/signing-key.pem
+Environment=SSO_MOCK_REGISTERED_USERS_PATH=/var/lib/ttcp-sso-mock/registered-users.json
 Environment=RUST_LOG=info,ttcp_sso_mock=info
 
 Restart=on-failure

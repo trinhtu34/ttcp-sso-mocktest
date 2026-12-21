@@ -7,6 +7,12 @@ server:
   # Set true when deployed behind HTTPS domain proxy (override via SSO_MOCK_COOKIE_SECURE=true)
   cookie_secure: false
   cookie_name: "TTCP_SSO_SESSION"
+  # Enable self-service account registration UI (/register) and API (/api/register)
+  allow_registration: true
+  # Optional JSON persistence path for registered users (override via SSO_MOCK_REGISTERED_USERS_PATH)
+  registered_users_path: null
+  # Default password applied when password is left blank during registration
+  default_register_password: "Password@123"
   # Optional PKCS#8 RSA-2048 private key path. Leave null to generate an ephemeral key on startup.
   # Set e.g. "/var/lib/ttcp-sso-mock/signing-key.pem" in systemd/container to keep JWKS stable across restarts.
   signing_key_pem_path: null
@@ -101,6 +107,7 @@ users:
     personal_id: "admin"
     account_type: "internal"
     account_level: "2"
+
   - username: "canbo01"
     password: "Password@123"
     display_label: "Cán bộ nội bộ (canbo01)"

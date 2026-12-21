@@ -54,6 +54,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/oauth2/sps/oauth/oauth20/authorize",
             get(handlers::authorize::get_authorize).post(handlers::authorize::post_authorize),
         )
+        .route(
+            "/register",
+            get(handlers::register::get_register).post(handlers::register::post_register),
+        )
+        .route("/api/register", post(handlers::register::api_register))
+        .route("/api/users", get(handlers::register::api_list_users))
         .route("/oauth2/sps/oauth/oauth20/token", post(handlers::token::token))
         .route(
             "/oauth2/sps/oauth/oauth20/introspect",

@@ -14,6 +14,10 @@ Mock SSO viết bằng **Rust (`axum` + `tokio` + `moka`)** mô phỏng đúng �
   - WebSEAL `GET /pkmslogout` hủy cookie phiên SSO và chỉ redirect về URL nằm trong `logout_allowed_redirect_uris`.
   - Giả lập IBM API Gateway trên prefix `/ttcp/oauth2/...` với kiểm tra `X-IBM-Client-Id` / `X-IBM-Client-Secret` và tùy chọn `simulate_error_status` (`502`/`503`/`504`) để test fallback.
   - Trang tự phục vụ mật khẩu giả lập: `/mga/sps/authsvc/policy/ttcpPwChange` và `/ttcpPwReset`.
+- **Đăng ký tài khoản mới (`/register` & `POST /api/register`):**
+  - Nhập `username`, `name`, `birthday` (`YYYY-MM-DD`, chấp nhận alias `birthdate`), `email`, tùy chọn `password` (để trống dùng `Password@123`).
+  - Tự động gán giống nhau `username = sub = citizen_pid = personal_id = preferred_username`, `auth_method = "internal"`, `acting_as = "ca_nhan"`.
+  - Xem danh sách tài khoản đã đăng ký (không trả `password`) qua `GET /api/users`; lưu bền vững qua `SSO_MOCK_REGISTERED_USERS_PATH` (ví dụ `/var/lib/ttcp-sso-mock/registered-users.json`).
 - **Sẵn sàng cho performance test (k6):**
   - Toàn bộ code/token/session lưu trong `moka` cache giới hạn dung lượng & tự hết hạn theo TTL.
   - Tự động sinh người dùng giả lập cho tài khoản khớp prefix `perf_<số>` (ví dụ `perf_1`..`perf_10000`, mật khẩu mặc định `PerfTest@123`) ánh xạ ổn định sang số CCCD 12 chữ số (`001090000001`...).
@@ -47,7 +51,7 @@ Mở kiểm tra nhanh:
 
 [docker-compose.yml](docker-compose.yml) đặt `SSO_MOCK_PUBLIC_BASE_URL=https://sso-mock.tpvtech.vn`, `SSO_MOCK_ISSUER=https://sso-mock.tpvtech.vn/oauth2` và `SSO_MOCK_COOKIE_SECURE=true`. Các biến này ghi đè giá trị local trong file YAML. Traefik chuyển tiếp HTTP tới cổng 8090; issuer trong token vẫn là URL HTTPS public.
 
-Khóa ký được lưu tại `/var/lib/ttcp-sso-mock/signing-key.pem` trong volume `sso_mock_data` để tái sử dụng khi tạo lại container. Cấu hình tài khoản và OAuth client tiếp tục lấy từ `config.example.yaml`; file `config.yaml` ở thư mục host không phải nguồn mount của Compose này.
+Khóa ký được lưu tại `/var/lib/ttcp-sso-mock/signing-key.pem` và tài khoản tự đăng ký được lưu tại `/var/lib/ttcp-sso-mock/registered-users.json` (`SSO_MOCK_REGISTERED_USERS_PATH`) trong volume `sso_mock_data` để tái sử dụng khi tạo lại container. Cấu hình tài khoản tĩnh và OAuth client tiếp tục lấy từ `config.example.yaml`; file `config.yaml` ở thư mục host không phải nguồn mount của Compose này.
 
 Trên máy chạy mock, cập nhật và nạp lại Compose:
 

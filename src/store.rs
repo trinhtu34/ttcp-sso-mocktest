@@ -9,12 +9,14 @@ use crate::crypto::KeyMaterial;
 use crate::models::{
     now_epoch_secs, AccessTokenRecord, AuthCodeRecord, RefreshTokenRecord, SsoSessionRecord,
 };
+use crate::users::{UserRegistry, UserStoreError};
 
 #[derive(Default)]
 pub struct Metrics {
     pub authorize_requests: AtomicU64,
     pub logins_succeeded: AtomicU64,
     pub logins_failed: AtomicU64,
+    pub registrations_succeeded: AtomicU64,
     pub tokens_issued: AtomicU64,
     pub tokens_refreshed: AtomicU64,
     pub introspections: AtomicU64,
@@ -28,6 +30,8 @@ pub struct MetricsSnapshot {
     pub authorize_requests: u64,
     pub logins_succeeded: u64,
     pub logins_failed: u64,
+    pub registrations_succeeded: u64,
+    pub registered_users: usize,
     pub tokens_issued: u64,
     pub tokens_refreshed: u64,
     pub introspections: u64,
@@ -143,19 +147,26 @@ impl Store {
 pub struct AppState {
     pub config: AppConfig,
     pub keys: KeyMaterial,
+    pub users: UserRegistry,
     pub store: Store,
     pub metrics: Metrics,
 }
 
 impl AppState {
     pub fn new(config: AppConfig, keys: KeyMaterial) -> Arc<Self> {
+        Self::try_new(config, keys).expect("failed to initialize AppState")
+    }
+
+    pub fn try_new(config: AppConfig, keys: KeyMaterial) -> Result<Arc<Self>, UserStoreError> {
+        let users = UserRegistry::load(&config)?;
         let store = Store::new(&config.tokens);
-        Arc::new(Self {
+        Ok(Arc::new(Self {
             config,
             keys,
+            users,
             store,
             metrics: Metrics::default(),
-        })
+        }))
     }
 
     pub fn metrics_snapshot(&self) -> MetricsSnapshot {
@@ -167,6 +178,8 @@ impl AppState {
             authorize_requests: self.metrics.authorize_requests.load(Ordering::Relaxed),
             logins_succeeded: self.metrics.logins_succeeded.load(Ordering::Relaxed),
             logins_failed: self.metrics.logins_failed.load(Ordering::Relaxed),
+            registrations_succeeded: self.metrics.registrations_succeeded.load(Ordering::Relaxed),
+            registered_users: self.users.registered_count(),
             tokens_issued: self.metrics.tokens_issued.load(Ordering::Relaxed),
             tokens_refreshed: self.metrics.tokens_refreshed.load(Ordering::Relaxed),
             introspections: self.metrics.introspections.load(Ordering::Relaxed),

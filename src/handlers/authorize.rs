@@ -8,12 +8,11 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use url::Url;
 
-use crate::config::{AppConfig, ClientConfig};
+use crate::config::{AppConfig, ClientConfig, StaticUserConfig};
 use crate::crypto::random_opaque_token;
 use crate::handlers::html_escape;
 use crate::models::{attach_no_store_headers, now_epoch_secs, AuthCodeRecord, ResolvedUser, SsoSessionRecord};
 use crate::store::AppState;
-use crate::users::{authenticate_user, lookup_static_user};
 
 #[derive(Debug, Deserialize, Default)]
 pub struct AuthorizeQuery {
@@ -66,15 +65,36 @@ impl From<&AuthorizePostForm> for AuthorizeQuery {
     }
 }
 
-struct ValidatedAuthorize<'a> {
-    client: &'a ClientConfig,
-    redirect_uri: String,
-    scopes: Vec<String>,
-    raw_scope: String,
-    state_param: String,
-    nonce: Option<String>,
-    code_challenge: String,
-    raw_query: AuthorizeQuery,
+pub(crate) struct ValidatedAuthorize<'a> {
+    pub(crate) client: &'a ClientConfig,
+    pub(crate) redirect_uri: String,
+    pub(crate) scopes: Vec<String>,
+    pub(crate) raw_scope: String,
+    pub(crate) state_param: String,
+    pub(crate) nonce: Option<String>,
+    pub(crate) code_challenge: String,
+    pub(crate) raw_query: AuthorizeQuery,
+}
+
+pub(crate) fn serialize_authorize_query(q: &AuthorizeQuery) -> String {
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    for (k, opt) in [
+        ("response_type", &q.response_type),
+        ("client_id", &q.client_id),
+        ("redirect_uri", &q.redirect_uri),
+        ("scope", &q.scope),
+        ("state", &q.state),
+        ("nonce", &q.nonce),
+        ("code_challenge", &q.code_challenge),
+        ("code_challenge_method", &q.code_challenge_method),
+        ("response_mode", &q.response_mode),
+        ("prompt", &q.prompt),
+    ] {
+        if let Some(val) = opt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            ser.append_pair(k, val);
+        }
+    }
+    ser.finish()
 }
 
 pub async fn get_authorize(
@@ -95,7 +115,7 @@ pub async fn get_authorize(
         }
     }
 
-    render_login_page(&state.config, &validated, None, StatusCode::OK)
+    render_login_page(&state, &validated, None, StatusCode::OK)
 }
 
 pub async fn post_authorize(
@@ -111,15 +131,15 @@ pub async fn post_authorize(
 
     let quick = form.quick_username.trim();
     let user_opt = if !quick.is_empty() && state.config.server.allow_quick_login {
-        lookup_static_user(&state.config, quick)
+        state.users.lookup_user(quick)
     } else {
-        authenticate_user(&state.config, form.username.trim(), &form.password)
+        state.users.authenticate(form.username.trim(), &form.password)
     };
 
     let Some(user) = user_opt else {
         state.metrics.logins_failed.fetch_add(1, Ordering::Relaxed);
         return render_login_page(
-            &state.config,
+            &state,
             &validated,
             Some("Sai tên đăng nhập hoặc mật khẩu."),
             StatusCode::UNAUTHORIZED,
@@ -128,6 +148,15 @@ pub async fn post_authorize(
 
     state.metrics.logins_succeeded.fetch_add(1, Ordering::Relaxed);
 
+    login_and_issue_code_redirect(&state, &validated, user, jar)
+}
+
+pub(crate) fn login_and_issue_code_redirect(
+    state: &Arc<AppState>,
+    validated: &ValidatedAuthorize<'_>,
+    user: ResolvedUser,
+    jar: CookieJar,
+) -> Response {
     let now = now_epoch_secs();
     let session_id = random_opaque_token(24);
     state.store.sso_sessions.insert(
@@ -147,7 +176,7 @@ pub async fn post_authorize(
         .build();
     let updated_jar = jar.add(cookie);
 
-    issue_code_redirect(&state, &validated, user, now, Some(updated_jar))
+    issue_code_redirect(state, validated, user, now, Some(updated_jar))
 }
 
 fn issue_code_redirect(
@@ -196,7 +225,7 @@ fn issue_code_redirect(
 }
 
 #[allow(clippy::result_large_err)]
-fn validate_authorize_request<'a>(
+pub(crate) fn validate_authorize_request<'a>(
     config: &'a AppConfig,
     q: AuthorizeQuery,
 ) -> Result<ValidatedAuthorize<'a>, Response> {
@@ -335,7 +364,7 @@ fn validate_authorize_request<'a>(
     })
 }
 
-fn authorize_error(
+pub(crate) fn authorize_error(
     status: StatusCode,
     error: &'static str,
     code: Option<&'static str>,
@@ -365,12 +394,25 @@ fn authorize_error(
     res
 }
 
+fn render_quick_login_button(u: &StaticUserConfig) -> String {
+    format!(
+        "<button type='submit' name='quick_username' value='{}' formnovalidate \
+         style='padding:0.6rem 0.9rem;text-align:left;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;cursor:pointer;font-size:0.9rem'>\
+         <strong>{}</strong> <span style='color:#64748b'>(acting_as={}, sub={})</span></button>",
+        html_escape(&u.username),
+        html_escape(&u.display_label),
+        html_escape(&u.acting_as),
+        html_escape(&u.sub),
+    )
+}
+
 fn render_login_page(
-    config: &AppConfig,
+    state: &AppState,
     validated: &ValidatedAuthorize<'_>,
     error_msg: Option<&str>,
     status: StatusCode,
 ) -> Response {
+    let config = &state.config;
     let err_banner = error_msg
         .map(|m| {
             format!(
@@ -380,24 +422,45 @@ fn render_login_page(
         })
         .unwrap_or_default();
 
-    let quick_buttons = if config.server.allow_quick_login && !config.users.is_empty() {
-        let mut btns = String::from(
-            "<div style='margin-top:1.5rem;padding-top:1rem;border-top:1px solid #e5e7eb'>\
-             <p style='margin:0 0 0.75rem;font-size:0.9rem;color:#374151;font-weight:600'>Đăng nhập nhanh tài khoản mẫu:</p>\
-             <div style='display:grid;gap:0.5rem'>",
-        );
-        for u in &config.users {
-            btns.push_str(&format!(
-                "<button type='submit' name='quick_username' value='{}' formnovalidate \
-                 style='padding:0.6rem 0.9rem;text-align:left;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;cursor:pointer;font-size:0.9rem'>\
-                 <strong>{}</strong> <span style='color:#64748b'>(acting_as={}, sub={})</span></button>",
-                html_escape(&u.username),
-                html_escape(&u.display_label),
-                html_escape(&u.acting_as),
-                html_escape(&u.sub),
-            ));
+    let register_link = if config.server.allow_registration {
+        let encoded_query = serialize_authorize_query(&validated.raw_query);
+        format!(
+            "<div style='margin-top:0.85rem;text-align:center;font-size:0.875rem'>\
+             Chưa có tài khoản? <a href='/register?{}' style='color:#b91c1c;font-weight:600;text-decoration:none'>Đăng ký tài khoản mới</a>\
+             </div>",
+            html_escape(&encoded_query)
+        )
+    } else {
+        String::new()
+    };
+
+    let registered = state.users.registered_users_snapshot();
+    let quick_buttons = if config.server.allow_quick_login
+        && (!registered.is_empty() || !config.users.is_empty())
+    {
+        let mut btns = String::new();
+        if !registered.is_empty() {
+            btns.push_str(
+                "<div style='margin-top:1.5rem;padding-top:1rem;border-top:1px solid #e5e7eb'>\
+                 <p style='margin:0 0 0.75rem;font-size:0.9rem;color:#374151;font-weight:600'>Tài khoản đã đăng ký:</p>\
+                 <div style='display:grid;gap:0.5rem'>",
+            );
+            for u in &registered {
+                btns.push_str(&render_quick_login_button(u));
+            }
+            btns.push_str("</div></div>");
         }
-        btns.push_str("</div></div>");
+        if !config.users.is_empty() {
+            btns.push_str(
+                "<div style='margin-top:1.5rem;padding-top:1rem;border-top:1px solid #e5e7eb'>\
+                 <p style='margin:0 0 0.75rem;font-size:0.9rem;color:#374151;font-weight:600'>Đăng nhập nhanh tài khoản mẫu:</p>\
+                 <div style='display:grid;gap:0.5rem'>",
+            );
+            for u in &config.users {
+                btns.push_str(&render_quick_login_button(u));
+            }
+            btns.push_str("</div></div>");
+        }
         btns
     } else {
         String::new()
@@ -443,6 +506,7 @@ fn render_login_page(
               style='width:100%;box-sizing:border-box;padding:0.55rem 0.7rem;border:1px solid #cbd5e1;border-radius:6px'>\
            </div>\
            <button type='submit' style='width:100%;padding:0.65rem;border:none;border-radius:6px;background:#b91c1c;color:#fff;font-weight:600;cursor:pointer'>Đăng nhập</button>\
+           {register_link}\
            {quick_buttons}\
          </form>\
          {syn_hint}\

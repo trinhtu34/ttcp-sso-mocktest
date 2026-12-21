@@ -37,10 +37,18 @@ async fn main() -> ExitCode {
     let clients_count = config.clients.len();
     let users_count = config.users.len();
     let synthetic_enabled = config.synthetic_users.enabled;
+    let allow_registration = config.server.allow_registration;
     let apigw_enabled = config.api_gateway.enabled;
     let kid = keys.kid.clone();
 
-    let state = AppState::new(config, keys);
+    let state = match AppState::try_new(config, keys) {
+        Ok(s) => s,
+        Err(err) => {
+            error!("user store initialization failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let registered_users_count = state.users.registered_count();
     let app = build_router(state);
 
     let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
@@ -59,6 +67,8 @@ async fn main() -> ExitCode {
         kid = %kid,
         clients = clients_count,
         static_users = users_count,
+        registered_users = registered_users_count,
+        allow_registration = allow_registration,
         synthetic_users = synthetic_enabled,
         api_gateway = apigw_enabled,
         "ttcp-sso-mock started"

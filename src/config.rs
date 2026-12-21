@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -50,6 +50,12 @@ pub struct ServerConfig {
     pub cookie_name: String,
     #[serde(default = "default_true")]
     pub allow_quick_login: bool,
+    #[serde(default = "default_true")]
+    pub allow_registration: bool,
+    #[serde(default)]
+    pub registered_users_path: Option<String>,
+    #[serde(default = "default_register_password")]
+    pub default_register_password: String,
     #[serde(default)]
     pub signing_key_pem_path: Option<String>,
     #[serde(default)]
@@ -144,7 +150,7 @@ pub enum ClientType {
     Public,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct StaticUserConfig {
     pub username: String,
     pub password: String,
@@ -250,6 +256,31 @@ impl AppConfig {
                 }
             }
         }
+        if let Ok(val) = std::env::var("SSO_MOCK_ALLOW_REGISTRATION") {
+            let normalized = val.trim().to_ascii_lowercase();
+            match normalized.as_str() {
+                "true" | "1" | "yes" => self.server.allow_registration = true,
+                "false" | "0" | "no" => self.server.allow_registration = false,
+                "" => {}
+                other => {
+                    return Err(ConfigError::Validation(format!(
+                        "invalid SSO_MOCK_ALLOW_REGISTRATION value '{other}'"
+                    )));
+                }
+            }
+        }
+        if let Ok(val) = std::env::var("SSO_MOCK_REGISTERED_USERS_PATH") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                self.server.registered_users_path = Some(trimmed.to_string());
+            }
+        }
+        if let Ok(val) = std::env::var("SSO_MOCK_DEFAULT_REGISTER_PASSWORD") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                self.server.default_register_password = trimmed.to_string();
+            }
+        }
         Ok(())
     }
 
@@ -270,6 +301,14 @@ impl AppConfig {
 
         if self.server.cookie_name.trim().is_empty() {
             return Err(ConfigError::Validation("server.cookie_name must not be empty".into()));
+        }
+
+        if self.server.allow_registration
+            && self.server.default_register_password.trim().is_empty()
+        {
+            return Err(ConfigError::Validation(
+                "server.default_register_password must not be empty when allow_registration is enabled".into(),
+            ));
         }
 
         if self.tokens.max_cache_entries == 0 {
@@ -403,6 +442,9 @@ fn default_issuer() -> String {
 }
 fn default_cookie_name() -> String {
     "TTCP_SSO_SESSION".to_string()
+}
+fn default_register_password() -> String {
+    "Password@123".to_string()
 }
 fn default_apigw_id() -> String {
     "mock-apigw-client-id".to_string()
