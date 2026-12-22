@@ -6,11 +6,12 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use crate::config::ClientConfig;
 use crate::crypto::{random_opaque_token, verify_pkce_s256};
 use crate::handlers::authenticate_client;
 use crate::models::{
     attach_no_store_headers, build_id_token_claims, now_epoch_secs, oauth_json_error,
-    AccessTokenRecord, RefreshTokenRecord,
+    AccessTokenRecord, RefreshTokenRecord, ResolvedUser,
 };
 use crate::store::AppState;
 
@@ -21,6 +22,9 @@ pub struct TokenForm {
     pub redirect_uri: Option<String>,
     pub code_verifier: Option<String>,
     pub refresh_token: Option<String>,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub scope: Option<String>,
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
 }
@@ -55,6 +59,7 @@ pub async fn token(
     match grant_type {
         "authorization_code" => handle_authorization_code(&state, &client.client_id, &form).await,
         "refresh_token" => handle_refresh_token(&state, &client.client_id, &form).await,
+        "password" => handle_password_grant(&state, &client, &form).await,
         _ => oauth_json_error(
             StatusCode::BAD_REQUEST,
             "unsupported_grant_type",
@@ -118,16 +123,125 @@ async fn handle_authorization_code(
     }
 
     let now = now_epoch_secs();
+    issue_tokens_response(
+        state,
+        client_id,
+        record.user,
+        record.scopes,
+        record.nonce.as_deref(),
+        record.auth_time,
+        record.auth_time,
+        now,
+        false,
+        false,
+    )
+    .await
+}
+
+async fn handle_password_grant(
+    state: &Arc<AppState>,
+    client: &ClientConfig,
+    form: &TokenForm,
+) -> Response {
+    if !client.allow_password_grant {
+        return oauth_json_error(
+            StatusCode::BAD_REQUEST,
+            "unauthorized_client",
+            format!(
+                "Client '{}' is not authorized for grant_type=password",
+                client.client_id
+            ),
+            None,
+        );
+    }
+
+    let username = form.username.as_deref().map(str::trim).unwrap_or("");
+    let password = form.password.as_deref().unwrap_or("");
+    if username.is_empty() || password.is_empty() {
+        return oauth_json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Missing username or password",
+            None,
+        );
+    }
+
+    let raw_scope = form
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("openid");
+    let scopes: Vec<String> = raw_scope.split_whitespace().map(str::to_string).collect();
+    if !scopes.iter().any(|s| s == "openid") {
+        return oauth_json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_scope",
+            "Scope must include 'openid'",
+            None,
+        );
+    }
+    for s in &scopes {
+        if !client.allowed_scopes.iter().any(|allowed| allowed == s) {
+            return oauth_json_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_scope",
+                format!("Scope '{s}' is not granted to client '{}'", client.client_id),
+                None,
+            );
+        }
+    }
+
+    let Some(user) = state.users.authenticate(username, password) else {
+        state.metrics.logins_failed.fetch_add(1, Ordering::Relaxed);
+        return oauth_json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+            "Invalid username or password",
+            None,
+        );
+    };
+    state.metrics.logins_succeeded.fetch_add(1, Ordering::Relaxed);
+
+    let now = now_epoch_secs();
+    issue_tokens_response(
+        state,
+        &client.client_id,
+        user,
+        scopes,
+        None,
+        now,
+        now,
+        now,
+        false,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn issue_tokens_response(
+    state: &Arc<AppState>,
+    client_id: &str,
+    user: ResolvedUser,
+    scopes: Vec<String>,
+    nonce: Option<&str>,
+    auth_time: u64,
+    login_at: u64,
+    now: u64,
+    omit_profile_claims: bool,
+    is_refresh: bool,
+) -> Response {
     let claims = build_id_token_claims(
         &state.config.server.issuer,
         client_id,
-        &record.user,
-        &record.scopes,
-        record.nonce.as_deref(),
-        record.auth_time,
+        &user,
+        &scopes,
+        nonce,
+        auth_time,
         now,
         state.config.tokens.id_token_ttl_secs,
-        false,
+        omit_profile_claims,
     );
 
     let keys = state.keys.clone();
@@ -150,10 +264,10 @@ async fn handle_authorization_code(
         access_token.clone(),
         AccessTokenRecord {
             client_id: client_id.to_string(),
-            user: record.user.clone(),
-            scopes: record.scopes.clone(),
-            auth_time: record.auth_time,
-            login_at: record.auth_time,
+            user: user.clone(),
+            scopes: scopes.clone(),
+            auth_time,
+            login_at,
             issued_at: now,
             expires_at: now.saturating_add(state.config.tokens.access_token_ttl_secs),
         },
@@ -163,15 +277,19 @@ async fn handle_authorization_code(
         refresh_token.clone(),
         RefreshTokenRecord {
             client_id: client_id.to_string(),
-            user: record.user,
-            scopes: record.scopes.clone(),
-            auth_time: record.auth_time,
-            login_at: record.auth_time,
+            user,
+            scopes: scopes.clone(),
+            auth_time,
+            login_at,
             expires_at: now.saturating_add(state.config.tokens.refresh_token_ttl_secs),
         },
     );
 
-    state.metrics.tokens_issued.fetch_add(1, Ordering::Relaxed);
+    if is_refresh {
+        state.metrics.tokens_refreshed.fetch_add(1, Ordering::Relaxed);
+    } else {
+        state.metrics.tokens_issued.fetch_add(1, Ordering::Relaxed);
+    }
 
     let mut res = (
         StatusCode::OK,
@@ -181,7 +299,7 @@ async fn handle_authorization_code(
             expires_in: state.config.tokens.access_token_ttl_secs,
             id_token,
             refresh_token,
-            scope: record.scopes.join(" "),
+            scope: scopes.join(" "),
         }),
     )
         .into_response();
@@ -234,73 +352,17 @@ async fn handle_refresh_token(
         now.saturating_sub(existing.login_at) >= state.config.tokens.refresh_profile_window_secs
     };
 
-    let claims = build_id_token_claims(
-        &state.config.server.issuer,
+    issue_tokens_response(
+        state,
         client_id,
-        &existing.user,
-        &existing.scopes,
+        existing.user,
+        existing.scopes,
         None,
         existing.auth_time,
+        existing.login_at,
         now,
-        state.config.tokens.id_token_ttl_secs,
         omit_profile,
-    );
-
-    let keys = state.keys.clone();
-    let id_token = match tokio::task::spawn_blocking(move || keys.sign_rs256_jwt(&claims)).await {
-        Ok(Ok(jwt)) => jwt,
-        Ok(Err(_)) | Err(_) => {
-            return oauth_json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "server_error",
-                "Failed to sign refreshed ID token",
-                None,
-            );
-        }
-    };
-
-    let new_access = random_opaque_token(32);
-    let new_refresh = random_opaque_token(32);
-
-    state.store.access_tokens.insert(
-        new_access.clone(),
-        AccessTokenRecord {
-            client_id: client_id.to_string(),
-            user: existing.user.clone(),
-            scopes: existing.scopes.clone(),
-            auth_time: existing.auth_time,
-            login_at: existing.login_at,
-            issued_at: now,
-            expires_at: now.saturating_add(state.config.tokens.access_token_ttl_secs),
-        },
-    );
-
-    state.store.refresh_tokens.insert(
-        new_refresh.clone(),
-        RefreshTokenRecord {
-            client_id: client_id.to_string(),
-            user: existing.user,
-            scopes: existing.scopes.clone(),
-            auth_time: existing.auth_time,
-            login_at: existing.login_at,
-            expires_at: now.saturating_add(state.config.tokens.refresh_token_ttl_secs),
-        },
-    );
-
-    state.metrics.tokens_refreshed.fetch_add(1, Ordering::Relaxed);
-
-    let mut res = (
-        StatusCode::OK,
-        Json(TokenResponseBody {
-            access_token: new_access,
-            token_type: "Bearer",
-            expires_in: state.config.tokens.access_token_ttl_secs,
-            id_token,
-            refresh_token: new_refresh,
-            scope: existing.scopes.join(" "),
-        }),
+        true,
     )
-        .into_response();
-    attach_no_store_headers(&mut res);
-    res
+    .await
 }

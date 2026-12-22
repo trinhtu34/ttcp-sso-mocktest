@@ -139,6 +139,11 @@ pub struct ClientConfig {
     pub client_id: String,
     pub client_secret: Option<String>,
     pub client_type: ClientType,
+    #[serde(default)]
+    pub allow_password_grant: bool,
+    #[serde(default)]
+    pub userinfo_mode: Option<UserinfoMode>,
+    #[serde(default)]
     pub redirect_uris: Vec<String>,
     pub allowed_scopes: Vec<String>,
 }
@@ -338,7 +343,7 @@ impl AppConfig {
                     client.client_id
                 )));
             }
-            if client.redirect_uris.is_empty() {
+            if client.redirect_uris.is_empty() && !client.allow_password_grant {
                 return Err(ConfigError::Validation(format!(
                     "client '{}' must have at least one redirect_uri",
                     client.client_id

@@ -178,6 +178,10 @@ pub fn build_id_token_claims(
         insert_opt(&mut map, "email", &user.email);
     }
 
+    if has_scope("email") {
+        insert_opt(&mut map, "email", &user.email);
+    }
+
     if has_scope("vneid_pid") {
         insert_opt(&mut map, "citizen_pid", &user.citizen_pid);
     }
@@ -211,11 +215,12 @@ pub fn build_userinfo_payload(mode: UserinfoMode, user: &ResolvedUser, scopes: &
     map.insert("sub".into(), Value::String(user.sub.clone()));
     if mode == UserinfoMode::Extended {
         let has_scope = |target: &str| scopes.iter().any(|s| s == target);
-        if has_scope("profile") {
-            insert_opt(&mut map, "preferred_username", &user.preferred_username);
-            insert_opt(&mut map, "name", &user.name);
+        insert_opt(&mut map, "preferred_username", &user.preferred_username);
+        insert_opt(&mut map, "name", &user.name);
+        if has_scope("email") || has_scope("profile") {
+            insert_opt(&mut map, "email", &user.email);
         }
-        if has_scope("personal_id") || has_scope("vneid_pid") {
+        if has_scope("personal_id") || has_scope("vneid_pid") || has_scope("profile") {
             insert_opt(&mut map, "personal_id", &user.personal_id);
             insert_opt(&mut map, "citizen_pid", &user.citizen_pid);
         }

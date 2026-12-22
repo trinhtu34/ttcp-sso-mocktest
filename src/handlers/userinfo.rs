@@ -42,11 +42,12 @@ pub async fn userinfo(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
         return res;
     };
 
-    let payload = build_userinfo_payload(
-        state.config.tokens.userinfo_mode,
-        &record.user,
-        &record.scopes,
-    );
+    let effective_mode = state
+        .config
+        .find_client(&record.client_id)
+        .and_then(|c| c.userinfo_mode)
+        .unwrap_or(state.config.tokens.userinfo_mode);
+    let payload = build_userinfo_payload(effective_mode, &record.user, &record.scopes);
     let mut res = Json(payload).into_response();
     attach_no_store_headers(&mut res);
     res

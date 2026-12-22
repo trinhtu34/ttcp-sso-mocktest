@@ -82,6 +82,23 @@ clients:
     allowed_scopes:
       - "openid"
       - "profile"
+      - "email"
+      - "personal_id"
+      - "vneid_pid"
+      - "vneid_org"
+      - "vneid_assurance"
+
+  - client_id: "ttcp-demo-android"
+    client_secret: null
+    client_type: "public"
+    allow_password_grant: true
+    userinfo_mode: "extended"
+    redirect_uris:
+      - "vn.ttcp.demo:/oauth2redirect"
+    allowed_scopes:
+      - "openid"
+      - "profile"
+      - "email"
       - "personal_id"
       - "vneid_pid"
       - "vneid_org"
@@ -97,6 +114,21 @@ clients:
       - "profile"
 
 users:
+  - username: "admobile"
+    password: "Password@123"
+    display_label: "Admin Mobile (admobile)"
+    sub: "admobile"
+    acting_as: "ca_nhan"
+    auth_method: "internal"
+    name: "admin mobile"
+    birthdate: "1990-01-01"
+    preferred_username: "admobile"
+    email: "admobile@thanhtra.gov.vn"
+    citizen_pid: "admobile"
+    personal_id: "admobile"
+    account_type: "internal"
+    account_level: "2"
+
   - username: "admin"
     password: "123456"
     display_label: "father's admin"

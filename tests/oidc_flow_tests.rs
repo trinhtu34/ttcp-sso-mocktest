@@ -1584,3 +1584,332 @@ async fn registered_users_persist_across_restart_and_never_duplicate_on_reload()
     assert_eq!(claims["email"], "persist01@thanhtra.gov.vn");
     assert_eq!(claims["auth_method"], "internal");
 }
+
+#[tokio::test]
+async fn mobile_password_grant_admobile_and_registered_user_end_to_end() {
+    let (_state, router) = make_app(|_| {});
+    let jwks = read_json(
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/oauth2/sps/oauth/oauth20/jwks/ttcp-oidc-provider")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    // 1. admobile password grant with ttcp-demo-android
+    let pw_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "password")
+        .append_pair("client_id", "ttcp-demo-android")
+        .append_pair("username", "admobile")
+        .append_pair("password", "Password@123")
+        .append_pair("scope", "openid profile email")
+        .finish();
+    let tok_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth2/sps/oauth/oauth20/token")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(pw_form))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tok_res.status(), StatusCode::OK);
+    let tok_json = read_json(tok_res).await;
+    let access_token = tok_json["access_token"].as_str().unwrap().to_string();
+    let refresh_token = tok_json["refresh_token"].as_str().unwrap().to_string();
+    assert_ne!(access_token.split('.').count(), 3);
+    assert_eq!(tok_json["token_type"], "Bearer");
+    assert!(tok_json["expires_in"].is_u64());
+    assert_eq!(tok_json["scope"], "openid profile email");
+
+    let (_, claims) = decode_and_verify_rs256(tok_json["id_token"].as_str().unwrap(), &jwks);
+    assert_eq!(claims["aud"], "ttcp-demo-android");
+    assert_eq!(claims["sub"], "admobile");
+    assert_eq!(claims["preferred_username"], "admobile");
+    assert_eq!(claims["name"], "admin mobile");
+    assert_eq!(claims["email"], "admobile@thanhtra.gov.vn");
+    assert_eq!(claims["auth_method"], "internal");
+    assert_eq!(claims["acting_as"], "ca_nhan");
+
+    // 2. Mobile backend calls /userinfo with providerAccessCode=access_token
+    let ui = read_json(
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/oauth2/sps/oauth/oauth20/userinfo")
+                    .header(header::AUTHORIZATION, format!("Bearer {access_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(ui["sub"], "admobile");
+    assert_eq!(ui["preferred_username"], "admobile");
+    assert_eq!(ui["name"], "admin mobile");
+    assert_eq!(ui["email"], "admobile@thanhtra.gov.vn");
+    assert_eq!(ui["citizen_pid"], "admobile");
+    assert_eq!(ui["personal_id"], "admobile");
+
+    // 3. Register new user via API and verify password grant + /userinfo
+    let reg_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "mobile_reg_01",
+                        "name": "Mobile User",
+                        "birthday": "1994-04-12",
+                        "email": "mreg01@thanhtra.gov.vn"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg_res.status(), StatusCode::CREATED);
+
+    let reg_pw_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "password")
+        .append_pair("client_id", "ttcp-demo-android")
+        .append_pair("username", "mobile_reg_01")
+        .append_pair("password", "Password@123")
+        .append_pair("scope", "openid profile email")
+        .finish();
+    let reg_tok_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth2/sps/oauth/oauth20/token")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(reg_pw_form))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg_tok_res.status(), StatusCode::OK);
+    let reg_tok_json = read_json(reg_tok_res).await;
+    let reg_access = reg_tok_json["access_token"].as_str().unwrap();
+
+    let reg_ui = read_json(
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/oauth2/sps/oauth/oauth20/userinfo")
+                    .header(header::AUTHORIZATION, format!("Bearer {reg_access}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(reg_ui["sub"], "mobile_reg_01");
+    assert_eq!(reg_ui["preferred_username"], "mobile_reg_01");
+    assert_eq!(reg_ui["citizen_pid"], "mobile_reg_01");
+    assert_eq!(reg_ui["personal_id"], "mobile_reg_01");
+    assert_eq!(reg_ui["name"], "Mobile User");
+    assert_eq!(reg_ui["email"], "mreg01@thanhtra.gov.vn");
+
+    // 4. Refresh token and revoke work on mobile tokens
+    let ref_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "refresh_token")
+        .append_pair("refresh_token", &refresh_token)
+        .append_pair("client_id", "ttcp-demo-android")
+        .finish();
+    let ref_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth2/sps/oauth/oauth20/token")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(ref_form))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ref_res.status(), StatusCode::OK);
+    let ref_json = read_json(ref_res).await;
+    let new_access = ref_json["access_token"].as_str().unwrap().to_string();
+
+    let rev_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("token", &new_access)
+        .append_pair("token_type_hint", "access_token")
+        .append_pair("client_id", "ttcp-demo-android")
+        .finish();
+    let rev_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth2/sps/oauth/oauth20/revoke")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(rev_form))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rev_res.status(), StatusCode::OK);
+
+    let after_rev = router
+        .oneshot(
+            Request::builder()
+                .uri("/oauth2/sps/oauth/oauth20/userinfo")
+                .header(header::AUTHORIZATION, format!("Bearer {new_access}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(after_rev.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn password_grant_rejected_for_unauthorized_client_bad_credentials_and_bad_scopes() {
+    let (_state, router) = make_app(|_| {});
+
+    // 1. Web client is not authorized for grant_type=password
+    let web_pw = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "password")
+        .append_pair("client_id", "ttcp-web-local")
+        .append_pair("client_secret", "ttcp-web-local-secret")
+        .append_pair("username", "admobile")
+        .append_pair("password", "Password@123")
+        .finish();
+    let web_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth2/sps/oauth/oauth20/token")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(web_pw))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(web_res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(read_json(web_res).await["error"], "unauthorized_client");
+
+    // 2. Wrong password -> invalid_grant
+    let bad_cred = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "password")
+        .append_pair("client_id", "ttcp-demo-android")
+        .append_pair("username", "admobile")
+        .append_pair("password", "WrongPass!")
+        .append_pair("scope", "openid")
+        .finish();
+    let bad_cred_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth2/sps/oauth/oauth20/token")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(bad_cred))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_cred_res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(read_json(bad_cred_res).await["error"], "invalid_grant");
+
+    // 3. Disallowed or missing-openid scopes -> invalid_scope
+    for bad_scope in ["profile email", "openid bogus_scope"] {
+        let bad_sc = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("grant_type", "password")
+            .append_pair("client_id", "ttcp-demo-android")
+            .append_pair("username", "admobile")
+            .append_pair("password", "Password@123")
+            .append_pair("scope", bad_scope)
+            .finish();
+        let bad_sc_res = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/oauth2/sps/oauth/oauth20/token")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(bad_sc))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_sc_res.status(), StatusCode::BAD_REQUEST, "scope={bad_scope}");
+        assert_eq!(read_json(bad_sc_res).await["error"], "invalid_scope");
+    }
+
+    // 4. Confirm ttcp-web-local tokens still receive strict SubOnly userinfo
+    let (v, ch) = pkce_pair("web-subonly-verifier-0123456789abcdefghijklmnopq");
+    let (code, _) = login_and_get_code(
+        &router,
+        "ttcp-web-local",
+        "http://localhost:8080/callback",
+        "openid profile",
+        "st-subonly",
+        "nn-subonly",
+        &ch,
+        "admobile",
+        "Password@123",
+    )
+    .await;
+    let tok_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("code", &code)
+        .append_pair("redirect_uri", "http://localhost:8080/callback")
+        .append_pair("code_verifier", &v)
+        .append_pair("client_id", "ttcp-web-local")
+        .append_pair("client_secret", "ttcp-web-local-secret")
+        .finish();
+    let web_tok = read_json(
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/oauth2/sps/oauth/oauth20/token")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(tok_form))
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    let web_ui = read_json(
+        router
+            .oneshot(
+                Request::builder()
+                    .uri("/oauth2/sps/oauth/oauth20/userinfo")
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", web_tok["access_token"].as_str().unwrap()),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(web_ui, serde_json::json!({ "sub": "admobile" }));
+}

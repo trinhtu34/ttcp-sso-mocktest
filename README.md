@@ -18,6 +18,11 @@ Mock SSO viết bằng **Rust (`axum` + `tokio` + `moka`)** mô phỏng đúng �
   - Nhập `username`, `name`, `birthday` (`YYYY-MM-DD`, chấp nhận alias `birthdate`), `email`, tùy chọn `password` (để trống dùng `Password@123`).
   - Tự động gán giống nhau `username = sub = citizen_pid = personal_id = preferred_username`, `auth_method = "internal"`, `acting_as = "ca_nhan"`.
   - Xem danh sách tài khoản đã đăng ký (không trả `password`) qua `GET /api/users`; lưu bền vững qua `SSO_MOCK_REGISTERED_USERS_PATH` (ví dụ `/var/lib/ttcp-sso-mock/registered-users.json`).
+- **Luồng Mobile SSO (Resource Owner Password Credentials + `/userinfo` mở rộng):**
+  - Client `ttcp-demo-android` (`allow_password_grant: true`, `userinfo_mode: "extended"`):
+    1. Gọi `POST /oauth2/sps/oauth/oauth20/token` với `grant_type=password`, `client_id=ttcp-demo-android`, `username`, `password`, `scope=openid profile email`.
+    2. Lấy `access_token` gán vào `providerAccessCode` và `username` vào `providerKey` khi gọi `POST /mobile/v1/auth/sso-login` (`authProvider: "SSO_VNEID"`); backend `ttcp-hp3` gọi `GET /oauth2/sps/oauth/oauth20/userinfo` sẽ nhận được `sub`, `preferred_username`, `name`, `email`, `citizen_pid`, `personal_id`.
+  - Tài khoản mẫu sẵn cho Mobile: `admobile` / `Password@123` (`username = sub = preferred_username = citizen_pid = personal_id = "admobile"`), hoặc tự tạo qua `/register`.
 - **Sẵn sàng cho performance test (k6):**
   - Toàn bộ code/token/session lưu trong `moka` cache giới hạn dung lượng & tự hết hạn theo TTL.
   - Tự động sinh người dùng giả lập cho tài khoản khớp prefix `perf_<số>` (ví dụ `perf_1`..`perf_10000`, mật khẩu mặc định `PerfTest@123`) ánh xạ ổn định sang số CCCD 12 chữ số (`001090000001`...).
