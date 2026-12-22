@@ -50,6 +50,10 @@ logout_allowed_redirect_uris:
   - "http://localhost:4200/"
   - "http://localhost:8080"
   - "http://localhost:8080/"
+  - "https://localhost:8085/"
+  - "http://localhost:8085"
+  - "http://localhost:8085/"
+  - "https://localhost:8085/"
 
 clients:
   - client_id: "ttcp-web-local"
