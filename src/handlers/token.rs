@@ -56,6 +56,10 @@ pub async fn token(
     };
 
     let grant_type = form.grant_type.as_deref().map(str::trim).unwrap_or("");
+    if state.config.account_api.enabled && client.client_id == crate::config::PROVISIONER_CLIENT_ID
+    {
+        return super::provision::service_token(&state, grant_type, form.scope.as_deref());
+    }
     match grant_type {
         "authorization_code" => handle_authorization_code(&state, &client.client_id, &form).await,
         "refresh_token" => handle_refresh_token(&state, &client.client_id, &form).await,
@@ -166,6 +170,21 @@ async fn handle_password_grant(
         );
     }
 
+    let managed_admin = state
+        .accounts
+        .snapshot(username)
+        .is_some_and(|a| a.provisioned && a.admin);
+    if managed_admin
+        || (state.config.account_api.enabled && username.to_ascii_lowercase().starts_with("admin."))
+    {
+        return oauth_json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+            "Admin accounts require Authorization Code with PKCE",
+            None,
+        );
+    }
+
     let raw_scope = form
         .scope
         .as_deref()
@@ -186,13 +205,16 @@ async fn handle_password_grant(
             return oauth_json_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_scope",
-                format!("Scope '{s}' is not granted to client '{}'", client.client_id),
+                format!(
+                    "Scope '{s}' is not granted to client '{}'",
+                    client.client_id
+                ),
                 None,
             );
         }
     }
 
-    let Some(user) = state.users.authenticate(username, password) else {
+    let Some(user) = state.authenticate_user(username, password).await else {
         state.metrics.logins_failed.fetch_add(1, Ordering::Relaxed);
         return oauth_json_error(
             StatusCode::BAD_REQUEST,
@@ -201,7 +223,10 @@ async fn handle_password_grant(
             None,
         );
     };
-    state.metrics.logins_succeeded.fetch_add(1, Ordering::Relaxed);
+    state
+        .metrics
+        .logins_succeeded
+        .fetch_add(1, Ordering::Relaxed);
 
     let now = now_epoch_secs();
     issue_tokens_response(
@@ -286,7 +311,10 @@ async fn issue_tokens_response(
     );
 
     if is_refresh {
-        state.metrics.tokens_refreshed.fetch_add(1, Ordering::Relaxed);
+        state
+            .metrics
+            .tokens_refreshed
+            .fetch_add(1, Ordering::Relaxed);
     } else {
         state.metrics.tokens_issued.fetch_add(1, Ordering::Relaxed);
     }

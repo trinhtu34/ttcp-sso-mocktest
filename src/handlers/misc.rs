@@ -29,6 +29,8 @@ pub async fn self_service_pw_reset() -> impl IntoResponse {
 pub async fn healthz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(json!({
         "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "account_api_enabled": state.config.account_api.enabled,
         "issuer": state.config.server.issuer,
         "kid": state.keys.kid,
     }))

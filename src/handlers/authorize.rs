@@ -11,7 +11,9 @@ use url::Url;
 use crate::config::{AppConfig, ClientConfig, StaticUserConfig};
 use crate::crypto::random_opaque_token;
 use crate::handlers::html_escape;
-use crate::models::{attach_no_store_headers, now_epoch_secs, AuthCodeRecord, ResolvedUser, SsoSessionRecord};
+use crate::models::{
+    attach_no_store_headers, now_epoch_secs, AuthCodeRecord, ResolvedUser, SsoSessionRecord,
+};
 use crate::store::AppState;
 
 #[derive(Debug, Deserialize, Default)]
@@ -102,7 +104,10 @@ pub async fn get_authorize(
     jar: CookieJar,
     Query(query): Query<AuthorizeQuery>,
 ) -> Response {
-    state.metrics.authorize_requests.fetch_add(1, Ordering::Relaxed);
+    state
+        .metrics
+        .authorize_requests
+        .fetch_add(1, Ordering::Relaxed);
 
     let validated = match validate_authorize_request(&state.config, query) {
         Ok(v) => v,
@@ -131,9 +136,11 @@ pub async fn post_authorize(
 
     let quick = form.quick_username.trim();
     let user_opt = if !quick.is_empty() && state.config.server.allow_quick_login {
-        state.users.lookup_user(quick)
+        state.lookup_quick_user(quick)
     } else {
-        state.users.authenticate(form.username.trim(), &form.password)
+        state
+            .authenticate_user(form.username.trim(), &form.password)
+            .await
     };
 
     let Some(user) = user_opt else {
@@ -146,7 +153,10 @@ pub async fn post_authorize(
         );
     };
 
-    state.metrics.logins_succeeded.fetch_add(1, Ordering::Relaxed);
+    state
+        .metrics
+        .logins_succeeded
+        .fetch_add(1, Ordering::Relaxed);
 
     login_and_issue_code_redirect(&state, &validated, user, jar)
 }
@@ -291,7 +301,12 @@ pub(crate) fn validate_authorize_request<'a>(
         ));
     }
 
-    if let Some(mode) = q.response_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(mode) = q
+        .response_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         if mode != "query" {
             return Err(authorize_error(
                 StatusCode::BAD_REQUEST,
@@ -303,10 +318,7 @@ pub(crate) fn validate_authorize_request<'a>(
     }
 
     let raw_scope = q.scope.as_deref().unwrap_or("").trim().to_string();
-    let scopes: Vec<String> = raw_scope
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
+    let scopes: Vec<String> = raw_scope.split_whitespace().map(str::to_string).collect();
     if !scopes.iter().any(|s| s == "openid") {
         return Err(authorize_error(
             StatusCode::BAD_REQUEST,
@@ -327,7 +339,11 @@ pub(crate) fn validate_authorize_request<'a>(
     }
 
     let code_challenge = q.code_challenge.as_deref().map(str::trim).unwrap_or("");
-    let method = q.code_challenge_method.as_deref().map(str::trim).unwrap_or("");
+    let method = q
+        .code_challenge_method
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("");
     if code_challenge.is_empty() || method != "S256" {
         return Err(authorize_error(
             StatusCode::BAD_REQUEST,
@@ -372,7 +388,12 @@ pub(crate) fn authorize_error(
 ) -> Response {
     let desc = description.into();
     let code_line = code
-        .map(|c| format!("<p><strong>Mã lỗi TTCP:</strong> <code>{}</code></p>", html_escape(c)))
+        .map(|c| {
+            format!(
+                "<p><strong>Mã lỗi TTCP:</strong> <code>{}</code></p>",
+                html_escape(c)
+            )
+        })
         .unwrap_or_default();
     let html = format!(
         "<!doctype html><html lang='vi'><head><meta charset='utf-8'><title>TTCP SSO Mock - Lỗi</title></head>\

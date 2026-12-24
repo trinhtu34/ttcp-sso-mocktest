@@ -42,6 +42,14 @@ pub async fn introspect(
     let token = form.token.as_deref().map(str::trim).unwrap_or("");
     let body = if token.is_empty() {
         json!({ "active": false })
+    } else if let Some(rec) = state.accounts.service_tokens.get(token) {
+        if client.client_id == crate::config::PROVISIONER_CLIENT_ID
+            && crate::models::now_epoch_secs() < rec.expires_at
+        {
+            json!({"active":true,"scope":"admin.provision","client_id":client.client_id,"token_type":"Bearer","exp":rec.expires_at,"iat":rec.expires_at.saturating_sub(crate::accounts::SERVICE_TOKEN_AGE)})
+        } else {
+            json!({"active":false})
+        }
     } else if let Some(rec) = state.store.get_access_token(token) {
         if rec.client_id != client.client_id {
             json!({ "active": false })

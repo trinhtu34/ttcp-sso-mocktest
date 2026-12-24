@@ -3,6 +3,8 @@ pub mod discovery;
 pub mod introspect;
 pub mod logout;
 pub mod misc;
+pub mod password;
+pub mod provision;
 pub mod register;
 pub mod revoke;
 pub mod token;
@@ -53,7 +55,10 @@ pub fn parse_basic_auth(headers: &HeaderMap) -> Result<Option<(String, String)>,
         ));
     };
     let trimmed = header_str.trim();
-    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("basic ") {
+    if !trimmed
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("basic "))
+    {
         return Ok(None);
     }
     let encoded = trimmed[6..].trim();
@@ -110,10 +115,7 @@ pub fn authenticate_client<'a>(
             (b_id, Some(b_sec))
         }
         (Some((b_id, b_sec)), None) => (b_id, Some(b_sec)),
-        (None, Some(f_id)) => (
-            f_id.to_string(),
-            form_client_secret.map(str::to_string),
-        ),
+        (None, Some(f_id)) => (f_id.to_string(), form_client_secret.map(str::to_string)),
         (None, None) => {
             return Err(oauth_json_error(
                 StatusCode::UNAUTHORIZED,

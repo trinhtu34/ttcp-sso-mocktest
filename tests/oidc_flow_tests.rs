@@ -115,12 +115,12 @@ async fn login_and_get_code(
     client_id: &str,
     redirect_uri: &str,
     scope: &str,
-    state_val: &str,
-    nonce: &str,
+    state_nonce: (&str, &str),
     code_challenge: &str,
-    username: &str,
-    password: &str,
+    credentials: (&str, &str),
 ) -> (String, String) {
+    let (state_val, nonce) = state_nonce;
+    let (username, password) = credentials;
     let form_body = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("response_type", "code")
         .append_pair("client_id", client_id)
@@ -224,11 +224,9 @@ async fn full_web_confidential_flow_pkce_rs256_refresh_introspect_userinfo_revok
         "ttcp-web-local",
         "http://localhost:8080/callback",
         "openid profile personal_id vneid_pid",
-        "state-web-123",
-        nonce,
+        ("state-web-123", nonce),
         &challenge,
-        "canbo01",
-        "Password@123",
+        ("canbo01", "Password@123"),
     )
     .await;
 
@@ -522,11 +520,9 @@ async fn mobile_public_client_custom_scheme_pkce_succeeds_without_secret() {
         "ttcp-mobile-local",
         "vn.ttcp.demo:/oauth2redirect",
         "openid vneid_pid vneid_assurance",
-        "mob-state-1",
-        "mob-nonce-1",
+        ("mob-state-1", "mob-nonce-1"),
         &challenge,
-        "vneid_canhan",
-        "Password@123",
+        ("vneid_canhan", "Password@123"),
     )
     .await;
 
@@ -622,11 +618,9 @@ async fn strict_authorize_and_pkce_validations_emit_ttcp_error_codes() {
         "ttcp-web-local",
         "http://localhost:8080/callback",
         "openid",
-        "s-pkce",
-        "n-pkce",
+        ("s-pkce", "n-pkce"),
         &ch_good,
-        "canbo01",
-        "Password@123",
+        ("canbo01", "Password@123"),
     )
     .await;
     let bad_pkce_form = url::form_urlencoded::Serializer::new(String::new())
@@ -740,11 +734,9 @@ async fn synthetic_perf_user_minimal_user_org_user_and_extended_userinfo() {
             "ttcp-web-local",
             "http://localhost:8080/callback",
             scope,
-            "st",
-            "nn",
+            ("st", "nn"),
             &challenge,
-            uname,
-            pass,
+            (uname, pass),
         )
         .await;
         let form = url::form_urlencoded::Serializer::new(String::new())
@@ -856,11 +848,9 @@ async fn tampered_id_token_rejected_basic_auth_urlencoded_wrong_password_and_mis
         "ttcp-web-local",
         "http://localhost:8080/callback",
         "openid profile",
-        "st-basic",
-        "nn-basic",
+        ("st-basic", "nn-basic"),
         &ch2,
-        "canbo01",
-        "Password@123",
+        ("canbo01", "Password@123"),
     )
     .await;
     let tok_form = url::form_urlencoded::Serializer::new(String::new())
@@ -1000,11 +990,9 @@ async fn standalone_html_registration_sets_matching_claims_and_logs_in_via_oidc(
         "ttcp-web-local",
         "http://localhost:8080/callback",
         "openid profile personal_id vneid_pid vneid_assurance",
-        "st-reg-1",
-        "nn-reg-1",
+        ("st-reg-1", "nn-reg-1"),
         &challenge,
-        "001099123456",
-        "Password@123",
+        ("001099123456", "Password@123"),
     )
     .await;
 
@@ -1204,11 +1192,9 @@ async fn in_oauth_flow_registration_logs_in_immediately_and_honors_custom_passwo
         "ttcp-web-local",
         "http://localhost:8080/callback",
         "openid",
-        "st-pw2",
-        "nn-pw2",
+        ("st-pw2", "nn-pw2"),
         &ch2,
-        "canbo_reg01",
-        "CustomPass!99",
+        ("canbo_reg01", "CustomPass!99"),
     )
     .await;
 
@@ -1532,11 +1518,9 @@ async fn registered_users_persist_across_restart_and_never_duplicate_on_reload()
         "ttcp-web-local",
         "http://localhost:8080/callback",
         "openid profile personal_id vneid_pid",
-        "st-persist",
-        "nn-persist",
+        ("st-persist", "nn-persist"),
         &challenge,
-        "persist_user_01",
-        "PersistPass!1",
+        ("persist_user_01", "PersistPass!1"),
     )
     .await;
 
@@ -1865,11 +1849,9 @@ async fn password_grant_rejected_for_unauthorized_client_bad_credentials_and_bad
         "ttcp-web-local",
         "http://localhost:8080/callback",
         "openid profile",
-        "st-subonly",
-        "nn-subonly",
+        ("st-subonly", "nn-subonly"),
         &ch,
-        "admobile",
-        "Password@123",
+        ("admobile", "Password@123"),
     )
     .await;
     let tok_form = url::form_urlencoded::Serializer::new(String::new())

@@ -27,6 +27,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub api_gateway: ApiGatewayConfig,
     #[serde(default)]
+    pub account_api: AccountApiConfig,
+    #[serde(default)]
     pub logout_allowed_redirect_uris: Vec<String>,
     #[serde(default)]
     pub clients: Vec<ClientConfig>,
@@ -148,6 +150,38 @@ pub struct ClientConfig {
     pub allowed_scopes: Vec<String>,
 }
 
+pub const PROVISIONER_CLIENT_ID: &str = "ttcp-admin-provisioner";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct AccountApiConfig {
+    pub enabled: bool,
+    pub provisioner: ClientConfig,
+    pub data_path: Option<String>,
+    pub simulate_mail_failure: bool,
+    pub simulate_error_status: Option<u16>,
+}
+
+impl Default for AccountApiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provisioner: ClientConfig {
+                client_id: PROVISIONER_CLIENT_ID.into(),
+                client_secret: None,
+                client_type: ClientType::Confidential,
+                allow_password_grant: false,
+                userinfo_mode: None,
+                redirect_uris: Vec::new(),
+                allowed_scopes: vec!["admin.provision".into()],
+            },
+            data_path: None,
+            simulate_mail_failure: false,
+            simulate_error_status: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientType {
@@ -224,6 +258,17 @@ impl AppConfig {
     }
 
     pub fn apply_env_overrides(&mut self) -> Result<(), ConfigError> {
+        if let Ok(secret) = std::env::var("SSO_MOCK_PROVISIONER_CLIENT_SECRET") {
+            if !secret.trim().is_empty() {
+                self.account_api.provisioner.client_secret = Some(secret);
+                self.account_api.enabled = true;
+            }
+        }
+        if let Ok(path) = std::env::var("SSO_MOCK_ACCOUNT_DATA_PATH") {
+            if !path.trim().is_empty() {
+                self.account_api.data_path = Some(path);
+            }
+        }
         if let Ok(val) = std::env::var("SSO_MOCK_BIND") {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
@@ -290,7 +335,44 @@ impl AppConfig {
     }
 
     pub fn validate(&mut self) -> Result<(), ConfigError> {
-        self.server.public_base_url = self.server.public_base_url.trim().trim_end_matches('/').to_string();
+        if self.account_api.enabled {
+            let client = &self.account_api.provisioner;
+            if client.client_id != PROVISIONER_CLIENT_ID
+                || client.client_type != ClientType::Confidential
+                || client
+                    .client_secret
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()
+                || client.allow_password_grant
+                || !client.redirect_uris.is_empty()
+                || client.allowed_scopes != ["admin.provision"]
+                || self
+                    .clients
+                    .iter()
+                    .any(|c| c.client_id == PROVISIONER_CLIENT_ID)
+            {
+                return Err(ConfigError::Validation(
+                    "account_api requires the separate confidential ttcp-admin-provisioner client, a secret, only admin.provision scope, and no login grants or redirect URIs".into(),
+                ));
+            }
+            if self
+                .account_api
+                .simulate_error_status
+                .is_some_and(|s| s != 500 && s != 503)
+            {
+                return Err(ConfigError::Validation(
+                    "account_api.simulate_error_status must be 500, 503, or null".into(),
+                ));
+            }
+        }
+        self.server.public_base_url = self
+            .server
+            .public_base_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
         let issuer = self.server.issuer.trim().to_string();
         if issuer.is_empty() || issuer.ends_with('/') {
             return Err(ConfigError::Validation(
@@ -305,11 +387,12 @@ impl AppConfig {
         self.server.issuer = issuer;
 
         if self.server.cookie_name.trim().is_empty() {
-            return Err(ConfigError::Validation("server.cookie_name must not be empty".into()));
+            return Err(ConfigError::Validation(
+                "server.cookie_name must not be empty".into(),
+            ));
         }
 
-        if self.server.allow_registration
-            && self.server.default_register_password.trim().is_empty()
+        if self.server.allow_registration && self.server.default_register_password.trim().is_empty()
         {
             return Err(ConfigError::Validation(
                 "server.default_register_password must not be empty when allow_registration is enabled".into(),
@@ -317,7 +400,9 @@ impl AppConfig {
         }
 
         if self.tokens.max_cache_entries == 0 {
-            return Err(ConfigError::Validation("tokens.max_cache_entries must be > 0".into()));
+            return Err(ConfigError::Validation(
+                "tokens.max_cache_entries must be > 0".into(),
+            ));
         }
 
         if let Some(code) = self.api_gateway.simulate_error_status {
@@ -329,13 +414,17 @@ impl AppConfig {
         }
 
         if self.clients.is_empty() {
-            return Err(ConfigError::Validation("at least one OAuth2 client must be configured".into()));
+            return Err(ConfigError::Validation(
+                "at least one OAuth2 client must be configured".into(),
+            ));
         }
 
         let mut seen_clients = HashSet::new();
         for client in &self.clients {
             if client.client_id.trim().is_empty() {
-                return Err(ConfigError::Validation("client_id must not be empty".into()));
+                return Err(ConfigError::Validation(
+                    "client_id must not be empty".into(),
+                ));
             }
             if !seen_clients.insert(client.client_id.as_str()) {
                 return Err(ConfigError::Validation(format!(
@@ -401,6 +490,9 @@ impl AppConfig {
     }
 
     pub fn find_client(&self, client_id: &str) -> Option<&ClientConfig> {
+        if self.account_api.enabled && client_id == PROVISIONER_CLIENT_ID {
+            return Some(&self.account_api.provisioner);
+        }
         self.clients.iter().find(|c| c.client_id == client_id)
     }
 

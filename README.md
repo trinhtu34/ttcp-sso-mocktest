@@ -4,6 +4,8 @@ Mock SSO viết bằng **Rust (`axum` + `tokio` + `moka`)** mô phỏng đúng �
 
 ## Tính năng chính
 
+- **API tài khoản và tự phục vụ mật khẩu (v0.2.0):** client `ttcp-admin-provisioner`, token `client_credentials`, tạo admin/user, email mời và OTP trong hộp thư thử được bảo vệ, đặt/đổi mật khẩu và lưu bền vững. Xem [hướng dẫn tích hợp và bật chức năng](docs/account-api.md). Chức năng mới chỉ bật khi cấu hình secret riêng; các luồng đăng nhập cũ tiếp tục hoạt động.
+
 - **OIDC / OAuth2 chuẩn TTCP:**
   - Discovery (`/oauth2/sps/oauth/oauth20/metadata/ttcp-oidc-provider` & `.well-known/openid-configuration`): cố tình chỉ công bố `scopes_supported: ["openid"]` như thực tế và không công bố `end_session_endpoint`.
   - JWKS (`.../jwks/ttcp-oidc-provider` và alias `.../jwks/sso-gov` cho cấu hình hiện tại của `ttcp-hp3`), ký `id_token` bằng **RSA-2048 RS256** thật.

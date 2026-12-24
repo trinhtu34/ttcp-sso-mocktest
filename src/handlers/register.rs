@@ -154,7 +154,7 @@ pub async fn post_register(
         },
     };
 
-    let outcome = match state.users.register(input) {
+    let outcome = match state.register_user(input).await {
         Ok(o) => o,
         Err(RegisterError::Disabled) => return registration_disabled_html(),
         Err(RegisterError::Validation(msg)) => {
@@ -214,7 +214,7 @@ pub async fn api_register(
         password: req.password,
     };
 
-    let outcome = match state.users.register(input) {
+    let outcome = match state.register_user(input).await {
         Ok(o) => o,
         Err(RegisterError::Disabled) => {
             return oauth_json_error(
@@ -228,20 +228,10 @@ pub async fn api_register(
             return oauth_json_error(StatusCode::BAD_REQUEST, "invalid_request", msg, None);
         }
         Err(RegisterError::Conflict(msg)) => {
-            return oauth_json_error(
-                StatusCode::CONFLICT,
-                "username_already_exists",
-                msg,
-                None,
-            );
+            return oauth_json_error(StatusCode::CONFLICT, "username_already_exists", msg, None);
         }
         Err(RegisterError::Storage(msg)) => {
-            return oauth_json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "server_error",
-                msg,
-                None,
-            );
+            return oauth_json_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", msg, None);
         }
     };
 

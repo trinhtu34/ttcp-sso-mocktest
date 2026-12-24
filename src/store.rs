@@ -4,12 +4,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::accounts::AccountService;
 use crate::config::{AppConfig, TokenConfig};
 use crate::crypto::KeyMaterial;
 use crate::models::{
     now_epoch_secs, AccessTokenRecord, AuthCodeRecord, RefreshTokenRecord, SsoSessionRecord,
 };
-use crate::users::{UserRegistry, UserStoreError};
+use crate::users::{
+    RegisterError, RegisterOutcome, RegisterUserInput, UserRegistry, UserStoreError,
+};
 
 #[derive(Default)]
 pub struct Metrics {
@@ -148,6 +151,8 @@ pub struct AppState {
     pub config: AppConfig,
     pub keys: KeyMaterial,
     pub users: UserRegistry,
+    pub accounts: AccountService,
+    pub identity_mutation: tokio::sync::Mutex<()>,
     pub store: Store,
     pub metrics: Metrics,
 }
@@ -159,14 +164,104 @@ impl AppState {
 
     pub fn try_new(config: AppConfig, keys: KeyMaterial) -> Result<Arc<Self>, UserStoreError> {
         let users = UserRegistry::load(&config)?;
+        let accounts = AccountService::load(&config)?;
         let store = Store::new(&config.tokens);
         Ok(Arc::new(Self {
             config,
             keys,
             users,
+            accounts,
+            identity_mutation: tokio::sync::Mutex::new(()),
             store,
             metrics: Metrics::default(),
         }))
+    }
+
+    pub async fn authenticate_user(
+        self: &Arc<Self>,
+        username: &str,
+        password: &str,
+    ) -> Option<crate::models::ResolvedUser> {
+        if let Some(account) = self.accounts.snapshot(username) {
+            let expected_hash = account.password_hash.clone();
+            let password = password.to_owned();
+            let permit = crate::accounts::password_permit().await.ok()?;
+            let user = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                account.authenticate(&password)
+            })
+            .await
+            .ok()
+            .flatten()?;
+            return self
+                .accounts
+                .is_current(username, &expected_hash)
+                .then_some(user);
+        }
+        self.users.authenticate(username, password)
+    }
+
+    pub fn lookup_quick_user(&self, username: &str) -> Option<crate::models::ResolvedUser> {
+        if self
+            .accounts
+            .snapshot(username)
+            .is_some_and(|a| a.provisioned)
+        {
+            return None;
+        }
+        self.users.lookup_user(username)
+    }
+
+    pub fn password_user(&self, username: &str) -> Option<crate::config::StaticUserConfig> {
+        self.accounts
+            .snapshot(username)
+            .map(|a| a.user)
+            .or_else(|| self.users.lookup_config(username))
+    }
+
+    pub async fn register_user(
+        &self,
+        input: RegisterUserInput,
+    ) -> Result<RegisterOutcome, RegisterError> {
+        let _lock = self.identity_mutation.lock().await;
+        if self.config.account_api.enabled
+            && input
+                .username
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("admin.")
+        {
+            return Err(RegisterError::Validation(
+                "Tiền tố admin. dành riêng cho API tạo tài khoản quản trị.".into(),
+            ));
+        }
+        if self.accounts.snapshot(input.username.trim()).is_some() {
+            return Err(RegisterError::Conflict("Tài khoản đã tồn tại.".into()));
+        }
+        self.users.register(input)
+    }
+
+    pub fn revoke_user_sessions(&self, username: &str) {
+        for (key, rec) in self.store.auth_codes.iter() {
+            if rec.user.username == username {
+                self.store.auth_codes.invalidate(key.as_ref());
+            }
+        }
+        for (key, rec) in self.store.access_tokens.iter() {
+            if rec.user.username == username {
+                self.store.access_tokens.invalidate(key.as_ref());
+            }
+        }
+        for (key, rec) in self.store.refresh_tokens.iter() {
+            if rec.user.username == username {
+                self.store.refresh_tokens.invalidate(key.as_ref());
+            }
+        }
+        for (key, rec) in self.store.sso_sessions.iter() {
+            if rec.user.username == username {
+                self.store.sso_sessions.invalidate(key.as_ref());
+            }
+        }
     }
 
     pub fn metrics_snapshot(&self) -> MetricsSnapshot {

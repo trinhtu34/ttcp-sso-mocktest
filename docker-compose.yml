@@ -19,6 +19,9 @@ services:
       SSO_MOCK_SIGNING_KEY_PATH: /var/lib/ttcp-sso-mock/signing-key.pem
       # Persist self-registered accounts in the same writable volume.
       SSO_MOCK_REGISTERED_USERS_PATH: /var/lib/ttcp-sso-mock/registered-users.json
+      # Set this in the host environment or an untracked .env to enable account APIs.
+      SSO_MOCK_PROVISIONER_CLIENT_SECRET: "${SSO_MOCK_PROVISIONER_CLIENT_SECRET:-}"
+      SSO_MOCK_ACCOUNT_DATA_PATH: /var/lib/ttcp-sso-mock/account-api.json
       RUST_LOG: info,ttcp_sso_mock=info
     volumes:
       - ./config.example.yaml:/etc/ttcp-sso-mock/config.yaml:ro

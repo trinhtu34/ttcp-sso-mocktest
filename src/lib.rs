@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod config;
 pub mod crypto;
 pub mod handlers;
@@ -6,6 +7,7 @@ pub mod models;
 pub mod store;
 pub mod users;
 
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::Router;
 use std::sync::Arc;
@@ -60,7 +62,19 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/register", post(handlers::register::api_register))
         .route("/api/users", get(handlers::register::api_list_users))
-        .route("/oauth2/sps/oauth/oauth20/token", post(handlers::token::token))
+        .route(
+            "/admin-api/v1/accounts",
+            post(handlers::provision::create_admin).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/admin-api/v1/users",
+            post(handlers::provision::create_user).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route("/admin-api/v1/mailbox", get(handlers::provision::mailbox))
+        .route(
+            "/oauth2/sps/oauth/oauth20/token",
+            post(handlers::token::token),
+        )
         .route(
             "/oauth2/sps/oauth/oauth20/introspect",
             post(handlers::introspect::introspect),
@@ -69,18 +83,25 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/oauth2/sps/oauth/oauth20/userinfo",
             get(handlers::userinfo::userinfo).post(handlers::userinfo::userinfo),
         )
-        .route("/oauth2/sps/oauth/oauth20/revoke", post(handlers::revoke::revoke))
+        .route(
+            "/oauth2/sps/oauth/oauth20/revoke",
+            post(handlers::revoke::revoke),
+        )
         // IBM API Gateway emulated backchannel (/ttcp/oauth2/...)
         .nest("/ttcp/oauth2/sps/oauth/oauth20", apigw_routes)
         // WebSEAL central logout & self-service password endpoints
         .route("/pkmslogout", get(handlers::logout::pkmslogout))
         .route(
             "/mga/sps/authsvc/policy/ttcpPwChange",
-            get(handlers::misc::self_service_pw_change),
+            get(handlers::password::get_change)
+                .post(handlers::password::post_change)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .route(
             "/mga/sps/authsvc/policy/ttcpPwReset",
-            get(handlers::misc::self_service_pw_reset),
+            get(handlers::password::get_reset)
+                .post(handlers::password::post_reset)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
         )
         // Operational endpoints
         .route("/healthz", get(handlers::misc::healthz))

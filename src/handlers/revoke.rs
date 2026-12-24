@@ -37,7 +37,15 @@ pub async fn revoke(
         Err(resp) => return resp,
     };
 
-    if let Some(tok) = form.token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(tok) = form
+        .token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if client.client_id == crate::config::PROVISIONER_CLIENT_ID {
+            state.accounts.service_tokens.invalidate(tok);
+        }
         state.store.revoke_for_client(
             tok,
             &client.client_id,

@@ -77,6 +77,8 @@ pub enum RegisterError {
 
 #[derive(Debug, Error)]
 pub enum UserStoreError {
+    #[error("failed to initialize account API storage: {0}")]
+    AccountApi(String),
     #[error("failed to read registered users file {path}: {source}")]
     ReadFailed {
         path: String,
@@ -118,10 +120,11 @@ impl UserRegistry {
 
         let mut registered = Vec::new();
         if let Some(path) = storage_path.as_ref().filter(|p| p.exists()) {
-            let raw = std::fs::read_to_string(path).map_err(|source| UserStoreError::ReadFailed {
-                path: path.display().to_string(),
-                source,
-            })?;
+            let raw =
+                std::fs::read_to_string(path).map_err(|source| UserStoreError::ReadFailed {
+                    path: path.display().to_string(),
+                    source,
+                })?;
             let loaded: Vec<StaticUserConfig> =
                 serde_json::from_str(&raw).map_err(|source| UserStoreError::ParseFailed {
                     path: path.display().to_string(),
@@ -278,6 +281,21 @@ impl UserRegistry {
             .map(ResolvedUser::from)
     }
 
+    pub fn lookup_config(&self, username: &str) -> Option<StaticUserConfig> {
+        self.static_users
+            .iter()
+            .find(|u| u.username == username)
+            .cloned()
+            .or_else(|| {
+                self.registered_users
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .iter()
+                    .find(|u| u.username == username)
+                    .cloned()
+            })
+    }
+
     pub fn registered_users_snapshot(&self) -> Vec<StaticUserConfig> {
         self.registered_users
             .read()
@@ -290,6 +308,19 @@ impl UserRegistry {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .len()
+    }
+
+    pub fn username_exists(&self, username: &str) -> bool {
+        self.static_users
+            .iter()
+            .any(|u| u.username.eq_ignore_ascii_case(username))
+            || self
+                .registered_users
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .any(|u| u.username.eq_ignore_ascii_case(username))
+            || self.is_synthetic_username(username)
     }
 
     pub fn static_count(&self) -> usize {
@@ -482,15 +513,23 @@ fn validate_password(
 }
 
 fn persist_users_atomic(path: &Path, users: &[StaticUserConfig]) -> Result<(), RegisterError> {
-    let bytes = serde_json::to_vec_pretty(users)
+    persist_json_atomic(path, users)
+}
+
+pub(crate) fn persist_json_atomic<T: Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+) -> Result<(), RegisterError> {
+    let bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| RegisterError::Storage(format!("serialize JSON: {e}")))?;
 
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    std::fs::create_dir_all(parent)
-        .map_err(|e| RegisterError::Storage(format!("create directory {}: {e}", parent.display())))?;
+    std::fs::create_dir_all(parent).map_err(|e| {
+        RegisterError::Storage(format!("create directory {}: {e}", parent.display()))
+    })?;
 
     let file_name = path
         .file_name()
@@ -500,15 +539,14 @@ fn persist_users_atomic(path: &Path, users: &[StaticUserConfig]) -> Result<(), R
     let tmp_path = parent.join(format!(".{file_name}.tmp.{}", random_opaque_token(8)));
 
     let write_res = (|| -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&tmp_path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.create_new(true).write(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
+        let mut file = options.open(&tmp_path)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
         Ok(())

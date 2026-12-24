@@ -1,0 +1,273 @@
+{
+  "info": {
+    "name": "TTCP Account API Mock",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Mock v0.2.0. Configure the separate provisioner secret locally. Get a token, create an account, inspect the protected mailbox, and open setup_url in a browser. Reset/change forms require the browser cookie and CAPTCHA; they are not bypassed by this collection. This collection only targets the configured mock baseUrl."
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8090",
+      "type": "string"
+    },
+    {
+      "key": "provisionerSecret",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "provisionerToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "samAccount",
+      "value": "mock.integration",
+      "type": "string"
+    },
+    {
+      "key": "email",
+      "value": "mock.integration@example.test",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "1 - Get provisioner token",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{baseUrl}}/oauth2/sps/oauth/oauth20/token",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "ttcp-admin-provisioner",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{provisionerSecret}}",
+              "type": "string"
+            }
+          ]
+        },
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "grant_type",
+              "value": "client_credentials",
+              "type": "text"
+            },
+            {
+              "key": "scope",
+              "value": "admin.provision",
+              "type": "text"
+            }
+          ]
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Token issued\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200) pm.collectionVariables.set(\"provisionerToken\", pm.response.json().access_token);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "2 - Create admin account",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/admin-api/v1/accounts",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{provisionerToken}}",
+              "type": "string"
+            }
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"samAccount\": \"{{samAccount}}\",\n  \"email\": \"{{email}}\",\n  \"displayName\": \"Người dùng kiểm thử\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "3 - Create regular account",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/admin-api/v1/users",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{provisionerToken}}",
+              "type": "string"
+            }
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"samAccount\": \"{{samAccount}}\",\n  \"email\": \"{{email}}\",\n  \"displayName\": \"Người dùng kiểm thử\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "4 - Read protected mock mailbox (invitation / OTP)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/admin-api/v1/mailbox",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{provisionerToken}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "5 - Introspect provisioner token",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{baseUrl}}/oauth2/sps/oauth/oauth20/introspect",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "ttcp-admin-provisioner",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{provisionerSecret}}",
+              "type": "string"
+            }
+          ]
+        },
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "token",
+              "value": "{{provisionerToken}}",
+              "type": "text"
+            }
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "6 - Reject unexpected password field (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/admin-api/v1/users",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{provisionerToken}}",
+              "type": "string"
+            }
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"samAccount\": \"{{samAccount}}\",\n  \"email\": \"{{email}}\",\n  \"password\": \"unsupported-field\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "7 - Revoke provisioner token",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{baseUrl}}/oauth2/sps/oauth/oauth20/revoke",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "ttcp-admin-provisioner",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{provisionerSecret}}",
+              "type": "string"
+            }
+          ]
+        },
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "token",
+              "value": "{{provisionerToken}}",
+              "type": "text"
+            }
+          ]
+        }
+      },
+      "response": []
+    }
+  ]
+}
