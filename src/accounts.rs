@@ -104,6 +104,7 @@ pub struct PasswordFlow {
 
 #[derive(Clone)]
 pub struct ResetOtp {
+    pub code: String,
     pub digest: Vec<u8>,
     pub expires_at: u64,
     pub attempts: u8,

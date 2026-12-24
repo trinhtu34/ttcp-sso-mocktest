@@ -223,6 +223,10 @@ async fn set_password(router: &Router, token: &str, username: &str, password: &s
         .as_str()
         .unwrap()
         .to_owned();
+    assert!(
+        html.contains(&format!("data-mock-otp=\"{code}\"")),
+        "stage 2 reset page displays the generated mock OTP"
+    );
     let res = submit(
         router,
         RESET,

@@ -74,7 +74,20 @@ fn render(
         RESET
     };
     let mut fields = String::new();
-    if page == PasswordPage::Reset && flow.username.is_some() {
+    if let (PasswordPage::Reset, Some(username)) = (page, flow.username.as_deref()) {
+        if let Some(otp) = state
+            .accounts
+            .reset_otps
+            .get(&username.to_ascii_lowercase())
+            .filter(|otp| now_epoch_secs() < otp.expires_at)
+        {
+            let escaped_code = html_escape(&otp.code);
+            fields.push_str(&format!(
+                "<p class=\"otp-hint\" data-mock-otp=\"{escaped_code}\">Mã OTP thử nghiệm (giả lập email): <strong>{escaped_code}</strong></p>"
+            ));
+        } else {
+            fields.push_str("<p class=\"otp-missing\">Môi trường giả lập: Không có mã OTP (tài khoản không tồn tại hoặc chưa có email trong hồ sơ).</p>");
+        }
         fields.push_str("<input type=\"hidden\" name=\"stage\" value=\"set_password\"><label>Mã bí mật 6 số<input name=\"otp\" inputmode=\"numeric\" pattern=\"[0-9]{6}\" maxlength=\"6\" autocomplete=\"one-time-code\" required></label>");
     } else {
         fields.push_str(&format!("<label>Tên tài khoản (không phải email)<input name=\"username\" value=\"{}\" maxlength=\"64\" autocomplete=\"username\" required></label>",html_escape(prefill)));
@@ -89,7 +102,7 @@ fn render(
         fields.push_str("<label>Mật khẩu mới (12–128 ký tự)<input type=\"password\" name=\"new_password\" autocomplete=\"new-password\" minlength=\"12\" maxlength=\"128\" required></label><label>Xác nhận mật khẩu mới<input type=\"password\" name=\"confirm_password\" autocomplete=\"new-password\" maxlength=\"128\" required></label>");
     }
     let captcha = format!("<label data-captcha-left=\"{}\" data-captcha-right=\"{}\">CAPTCHA thử nghiệm: {} + {} = ?<input name=\"captcha\" inputmode=\"numeric\" autocomplete=\"off\" required></label>",flow.left,flow.right,flow.left,flow.right);
-    let html = format!("<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title} — TTCP Mock</title><style>body{{font-family:system-ui,sans-serif;background:#f3f5f7;color:#18212f;margin:0}}main{{max-width:520px;margin:3rem auto;padding:2rem;background:white;border-radius:12px}}label{{display:block;margin:1rem 0}}input{{display:block;box-sizing:border-box;width:100%;padding:.7rem;margin-top:.4rem;border:1px solid #8793a3;border-radius:5px}}button{{padding:.8rem 1.2rem;background:#086b50;color:white;border:0;border-radius:5px;cursor:pointer}}.message{{white-space:pre-wrap;color:#8e281b}}small{{color:#536273}}a{{color:#075b99}}</style></head><body><main><h1>{title}</h1><p>SSO TTCP — môi trường giả lập</p><p class=\"message\" role=\"status\">{}</p><form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"flow_id\" value=\"{id}\">{fields}{captcha}<button type=\"submit\">Tiếp tục</button></form><p><small>Email và mã OTP được chuyển vào hộp thư thử, không gửi tới email thật.</small></p><a href=\"{RESET}\">Yêu cầu mã mới</a></main></body></html>",html_escape(message));
+    let html = format!("<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title} — TTCP Mock</title><style>body{{font-family:system-ui,sans-serif;background:#f3f5f7;color:#18212f;margin:0}}main{{max-width:520px;margin:3rem auto;padding:2rem;background:white;border-radius:12px}}label{{display:block;margin:1rem 0}}input{{display:block;box-sizing:border-box;width:100%;padding:.7rem;margin-top:.4rem;border:1px solid #8793a3;border-radius:5px}}button{{padding:.8rem 1.2rem;background:#086b50;color:white;border:0;border-radius:5px;cursor:pointer}}.message{{white-space:pre-wrap;color:#8e281b}}.otp-hint{{margin:1rem 0;padding:.75rem 1rem;background:#ecfdf5;border:1px solid #10b981;border-radius:6px;color:#065f46}}.otp-hint strong{{font-size:1.15rem;letter-spacing:.12em;user-select:all}}.otp-missing{{margin:1rem 0;padding:.75rem 1rem;background:#fffbeb;border:1px solid #f59e0b;border-radius:6px;color:#92400e}}small{{color:#536273}}a{{color:#075b99}}</style></head><body><main><h1>{title}</h1><p>SSO TTCP — môi trường giả lập</p><p class=\"message\" role=\"status\">{}</p><form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"flow_id\" value=\"{id}\">{fields}{captcha}<button type=\"submit\">Tiếp tục</button></form><p><small>Email và mã OTP được chuyển vào hộp thư thử, không gửi tới email thật.</small></p><a href=\"{RESET}\">Yêu cầu mã mới</a></main></body></html>",html_escape(message));
     state.accounts.password_flows.insert(id.clone(), flow);
     let cookie = Cookie::build((cookie_name(state), id))
         .path("/mga/sps/authsvc/policy/")
@@ -302,10 +315,12 @@ pub async fn post_reset(
             if state.accounts.send_mail(mail).is_err() {
                 return super::provision::internal_error(StatusCode::INTERNAL_SERVER_ERROR);
             }
+            let digest = Sha256::digest(code.as_bytes()).to_vec();
             state.accounts.reset_otps.insert(
                 key.clone(),
                 ResetOtp {
-                    digest: Sha256::digest(code.as_bytes()).to_vec(),
+                    code,
+                    digest,
                     expires_at: now_epoch_secs().saturating_add(OTP_AGE),
                     attempts: 0,
                 },
