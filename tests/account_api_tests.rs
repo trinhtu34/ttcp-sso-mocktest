@@ -165,6 +165,7 @@ async fn get_form(router: &Router, path: &str) -> (String, String) {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["referrer-policy"], "same-origin");
     let cookie = cookie(&res);
     (body(res).await, cookie)
 }
@@ -188,6 +189,7 @@ async fn submit(
             Request::builder()
                 .method("POST")
                 .uri(path)
+                .header(header::ORIGIN, "http://localhost:8090")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .header(header::COOKIE, cookie)
                 .body(Body::from(encoded.finish()))
@@ -1035,21 +1037,23 @@ async fn malformed_json_and_cross_origin_password_posts_are_rejected_safely() {
         .append_pair("username", "somebody")
         .append_pair("stage", "request_otp")
         .finish();
-    let res = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(RESET)
-                .header(header::ORIGIN, "https://attacker.invalid")
-                .header(header::COOKIE, &cookies)
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(encoded))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    for bad_origin in ["https://attacker.invalid", "null"] {
+        let res = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(RESET)
+                    .header(header::ORIGIN, bad_origin)
+                    .header(header::COOKIE, &cookies)
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(encoded.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
     let res = router
         .oneshot(
             Request::builder()

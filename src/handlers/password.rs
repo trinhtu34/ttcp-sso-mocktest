@@ -109,7 +109,7 @@ fn secure_html(mut res: Response) -> Response {
     res.headers_mut()
         .insert("x-frame-options", HeaderValue::from_static("DENY"));
     res.headers_mut()
-        .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+        .insert("referrer-policy", HeaderValue::from_static("same-origin"));
     res.headers_mut().insert("content-security-policy",HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"));
     res
 }
